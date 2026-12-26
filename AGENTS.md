@@ -19,11 +19,13 @@ swift test --filter PresetCodecTests   # one test class
 - `Documentation/ARCHITECTURE.md`: module responsibilities, dependency direction and
   open questions. Read it before adding a file, module or dependency.
 - `Documentation/ADR/`: decisions already made. Read the relevant one before changing it.
-- `CONTRIBUTING.md`: branch, commit and engineering standards. They apply to agents too.
+- `CONTRIBUTING.md`: branch, commit, engineering and code rules. Read the code rules before
+  writing Swift. They apply to agents too.
 
 ## How to work
 
-1. Read the code and tests around the change first. Follow the patterns you find.
+1. Read the code and tests around the change first. Follow the patterns you find, and
+   reuse existing code before adding more.
 2. Make the smallest change that solves the problem. Mention unrelated issues instead
    of fixing them.
 3. For a bug, find the cause and write a test that fails before the fix.

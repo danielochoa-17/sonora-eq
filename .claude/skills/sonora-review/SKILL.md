@@ -44,7 +44,9 @@ surrounding code to understand each change.
    fail, or dependence on time, network, hardware or unseeded randomness.
 7. **Repository safety:** credentials, personal data, machine-specific paths, build
    artifacts, and workflows with excess permissions or unpinned actions.
-8. **Documentation:** statements the change makes false, or audio designs described
+8. **Code rules:** duplication that must change together, and the antipatterns listed in
+   `CONTRIBUTING.md`. For duplication, point to the existing code that should be reused.
+9. **Documentation:** statements the change makes false, or audio designs described
    as validated when they are not.
 
 For code that runs on a real-time audio thread, also flag memory allocation, locks,
@@ -54,8 +56,9 @@ work that can block.
 ## 3. Verify each finding
 
 Before reporting, reread the code and look for the reason you could be wrong. Keep a
-finding only if you can name the input or situation that causes the problem. Leave out
-style preferences and problems that existed before the change.
+finding only if you can name the input or situation that causes the problem. For code
+rules, name the concrete maintenance cost instead, and mark the finding as minor unless it
+also causes a bug. Leave out style preferences and problems that existed before the change.
 
 Running `swift test` executes code from the change. Do it only for the user's own
 local branch, never for a PR from someone else. If you did not run tests, say so.
