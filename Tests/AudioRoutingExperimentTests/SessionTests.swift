@@ -4,10 +4,10 @@ import XCTest
 
 private typealias Levels = SessionDirector.Levels
 
-private let quiet = Levels(input: 0, output: 0, markerInInput: 0)
-private let reference = Levels(input: 0.1, output: 0, markerInInput: 0)
-private let marker = Levels(input: 0, output: 0.03, markerInInput: 0)
-private let capturedMarker = Levels(input: 0.03, output: 0.03, markerInInput: 0.03)
+private let quiet = Levels(input: 0, output: 0, markerInInput: 0, isContinuous: true)
+private let reference = Levels(input: 0.1, output: 0, markerInInput: 0, isContinuous: true)
+private let marker = Levels(input: 0, output: 0.03, markerInInput: 0, isContinuous: true)
+private let capturedMarker = Levels(input: 0.03, output: 0.03, markerInInput: 0.03, isContinuous: true)
 
 final class SessionDirectorTests: XCTestCase {
     func testSilentRunNeverPlaysCapturedAudio() {
@@ -20,7 +20,7 @@ final class SessionDirectorTests: XCTestCase {
     func testSelfCaptureCheckPasses() {
         var session = Simulation(.selfCapture, seconds: 10)
         XCTAssertEqual(session.run(cooperate), .completed)
-        XCTAssertEqual(session.played, [.silent, .marker])
+        XCTAssertEqual(session.played, [.silent, .marker, .silent])
     }
 
     func testPlaybackFollowsCheckAndCoversEveryLevel() {
@@ -41,7 +41,35 @@ final class SessionDirectorTests: XCTestCase {
             playback == .marker ? capturedMarker : cooperate(playback, instruction)
         }
         XCTAssertEqual(ending, .selfCaptured)
+        XCTAssertEqual(session.played, [.silent, .marker, .silent])
+    }
+
+    func testLateMarkerEndsRunBeforePlayback() {
+        var session = Simulation(.playback, seconds: 10)
+        let ending = session.run { playback, instruction in
+            instruction.hasPrefix("Checking") ? capturedMarker : cooperate(playback, instruction)
+        }
+        XCTAssertEqual(ending, .selfCaptured)
+        XCTAssertEqual(session.played, [.silent, .marker, .silent])
+    }
+
+    func testInterruptedCaptureDuringMarkerIsInconclusive() {
+        let stalled = Levels(input: 0, output: 0, markerInInput: 0, isContinuous: false)
+        var session = Simulation(.playback, seconds: 10)
+        let ending = session.run { playback, instruction in
+            playback == .marker ? stalled : cooperate(playback, instruction)
+        }
+        guard case .inconclusive = ending else { return XCTFail("Expected inconclusive") }
         XCTAssertEqual(session.played, [.silent, .marker])
+    }
+
+    func testCoexistenceNeverPlaysUnchangedAudio() {
+        var session = Simulation(.playback, seconds: 12, isCoexisting: true)
+        XCTAssertEqual(session.run(cooperate), .completed)
+        XCTAssertEqual(session.played, [
+            .silent, .marker, .silent,
+            .captured(gain: 0.1), .captured(gain: 0), .captured(gain: 0.1),
+        ])
     }
 
     func testMissingOrEndlessReferenceIsInconclusive() {
@@ -124,7 +152,8 @@ final class SessionSupportTests: XCTestCase {
 /// An operator who follows each instruction.
 private func cooperate(_ playback: SessionDirector.Playback, _ instruction: String) -> Levels {
     if playback == .marker { return marker }
-    return instruction.hasPrefix("Stop") ? quiet : reference
+    let isQuiet = instruction.hasPrefix("Stop") || instruction.hasPrefix("Checking")
+    return isQuiet ? quiet : reference
 }
 
 /// Drives a director with synthetic time and levels.
@@ -133,8 +162,10 @@ private struct Simulation {
     private(set) var played: [SessionDirector.Playback] = [.silent]
     private(set) var time = 0.0
 
-    init(_ program: RunOptions.Program, seconds: Double) {
-        director = SessionDirector(program: program, seconds: seconds)
+    init(_ program: RunOptions.Program, seconds: Double, isCoexisting: Bool = false) {
+        director = SessionDirector(
+            program: program, seconds: seconds, isCoexisting: isCoexisting
+        )
     }
 
     /// Returns nil if the director exceeds any allowed duration.

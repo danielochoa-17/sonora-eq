@@ -33,6 +33,8 @@ public struct StreamLayout: Equatable, Sendable {
             throw StreamLayoutError.unsupportedOutput(channelsPerBuffer: outputChannels)
         }
         return SRRoute(
+            inputBufferCount: UInt32(inputChannels.count),
+            outputBufferCount: UInt32(outputChannels.count),
             inputLeft: input.left, inputRight: input.right,
             outputLeft: output.left, outputRight: output.right
         )
@@ -41,9 +43,16 @@ public struct StreamLayout: Equatable, Sendable {
     private static func firstPair(in channels: [Int]) -> (left: SRChannel, right: SRChannel)? {
         guard let first = channels.first else { return nil }
         if first >= 2 {
-            return (SRChannel(buffer: 0, channel: 0), SRChannel(buffer: 0, channel: 1))
+            let count = UInt32(first)
+            return (
+                SRChannel(buffer: 0, channel: 0, channelCount: count),
+                SRChannel(buffer: 0, channel: 1, channelCount: count)
+            )
         }
         guard first == 1, channels.count >= 2, channels[1] >= 1 else { return nil }
-        return (SRChannel(buffer: 0, channel: 0), SRChannel(buffer: 1, channel: 0))
+        return (
+            SRChannel(buffer: 0, channel: 0, channelCount: 1),
+            SRChannel(buffer: 1, channel: 0, channelCount: UInt32(channels[1]))
+        )
     }
 }

@@ -11,10 +11,14 @@ CF_ASSUME_NONNULL_BEGIN
 typedef struct {
     uint32_t buffer;
     uint32_t channel;
+    /// Expected number of channels in the buffer.
+    uint32_t channelCount;
 } SRChannel;
 
-/// The streams the callback may use. Every other stream is ignored or silenced.
+/// The approved layout. The callback stops playing if the real one differs.
 typedef struct {
+    uint32_t inputBufferCount;
+    uint32_t outputBufferCount;
     SRChannel inputLeft;
     SRChannel inputRight;
     SRChannel outputLeft;
@@ -34,6 +38,8 @@ typedef struct {
     uint64_t frames;
     uint64_t layoutFaults;
     uint64_t nonFiniteSamples;
+    /// Played samples limited to full scale.
+    uint64_t clippedSamples;
     uint64_t inputDiscontinuities;
     uint64_t outputDiscontinuities;
     uint64_t overloads;

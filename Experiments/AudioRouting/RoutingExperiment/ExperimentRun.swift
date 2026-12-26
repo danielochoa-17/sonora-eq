@@ -8,18 +8,19 @@ import RoutingSupport
 final class ExperimentRun {
     private static let startupLimit = 60.0
     private static let releaseLimit = 10.0
-    private static let tick = 0.1
+    private static let tick = 0.2
     /// Destruction of an aggregate device is asynchronous.
     private static let settleLimit = 3.0
 
     private let options: RunOptions
     private var director: SessionDirector
-    private var signals: [any DispatchSourceSignal] = []
-    private var stopReason: String?
 
     init(options: RunOptions) {
         self.options = options
-        director = SessionDirector(program: options.program, seconds: options.seconds)
+        director = SessionDirector(
+            program: options.program, seconds: options.seconds,
+            isCoexisting: options.output.allowsCoexistence
+        )
     }
 
     /// Seconds after which the launch script may assume that the internal deadline failed.
@@ -27,98 +28,116 @@ final class ExperimentRun {
         let run = SessionDirector.longestDuration(
             program: options.program, seconds: options.seconds
         )
-        return Self.startupLimit + run + 2 * Self.releaseLimit
+        return Self.startupLimit + run + 3 * Self.releaseLimit
     }
 
-    /// Returns whether the run completed and left the audio settings unchanged.
+    /// Returns whether the run completed with captured signal and unchanged audio settings.
     func perform() throws -> Bool {
-        let deadline = Deadline(seconds: Self.startupLimit)
-        stopOnSignals()
+        let deadline = Deadline(seconds: Self.startupLimit, graceSeconds: Self.releaseLimit)
 
+        let before = try AudioSystem.state()
         let outputs = try AudioSystem.outputs()
         let approved = try options.output.approvedTarget(
-            among: outputs.map(\.device), defaultUID: try AudioSystem.defaultOutputUID()
+            among: outputs.map(\.device), defaultUID: before.settings["default output"] ?? ""
         )
         guard let target = outputs.first(where: { $0.device == approved }) else {
             throw OutputPolicyError.targetNotFound(uid: approved.uid)
         }
-        let before = try AudioSystem.state()
         log("target: \(approved.name) [\(approved.uid)]")
+        if let reason = deadline.stopRequest {
+            log("exit reason: \(reason) before starting")
+            return false
+        }
 
         let session = try AudioSession(target: target)
         let limit = SessionDirector.longestDuration(
             program: options.program, seconds: options.seconds
         )
-        deadline.extend(to: limit + Self.releaseLimit)
+        deadline.reset(to: limit + Self.releaseLimit)
         if options.simulatesHang {
             log("Simulating a hang. The deadline should end this process.")
             while true { Thread.sleep(forTimeInterval: 1) }
         }
 
-        let ending = observe(session, target: target.id, before: before)
-        deadline.extend(to: Self.releaseLimit)
+        let processorStart = processorSeconds()
+        var observation = observe(session, target: target.id, before: before, deadline: deadline)
+        let processor = processorSeconds() - processorStart
+        deadline.reset(to: Self.releaseLimit)
         let failures = session.release()
         failures.forEach { log("cleanup failed: \($0)") }
+
+        let outcome = report(
+            session, processor: processor, highestInput: observation.highestInput
+        )
+        if observation.isComplete, outcome != .signalCaptured {
+            observation.isComplete = false
+            observation.reason = "inconclusive: no sound was captured"
+        }
         let changes = try settledChanges(since: before)
-        log(changes.isEmpty ? "state: unchanged" : "state changed:\n" + changes.joined(separator: "\n"))
-        log("exit reason: \(ending.reason)")
-        return ending.isComplete && failures.isEmpty && changes.isEmpty
+        log(changes.isEmpty
+            ? "state: unchanged" : "state changed:\n" + changes.joined(separator: "\n"))
+        log("exit reason: \(observation.reason)")
+        return observation.isComplete && failures.isEmpty && changes.isEmpty
     }
 
-    private func stopOnSignals() {
-        for number in [SIGINT, SIGTERM] {
-            signal(number, SIG_IGN)
-            let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
-            source.setEventHandler { [weak self] in
-                MainActor.assumeIsolated { self?.stopReason = "signal \(number)" }
-            }
-            source.activate()
-            signals.append(source)
-        }
+    private struct Observation {
+        var reason: String
+        var isComplete: Bool
+        var highestInput: Float = 0
     }
 
     private func observe(
         _ session: AudioSession,
         target: AudioObjectID,
-        before: AudioState
-    ) -> (reason: String, isComplete: Bool) {
-        guard let core = session.core else { return ("the session has no callback", false) }
+        before: AudioState,
+        deadline: Deadline
+    ) -> Observation {
+        guard let core = session.core else {
+            return Observation(reason: "the session has no callback", isComplete: false)
+        }
         let start = ProcessInfo.processInfo.systemUptime
-        let cpuStart = processorSeconds()
         var highestInput: Float = 0
         var instruction = ""
-        var ending: (reason: String, isComplete: Bool)?
+        var previous = SRCoreReadStats(core)
 
-        while ending == nil {
+        while true {
             if director.instruction != instruction {
                 instruction = director.instruction
                 log(instruction)
             }
-            // Runs the main queue, which delivers signals.
-            RunLoop.main.run(until: Date().addingTimeInterval(Self.tick))
             Thread.sleep(forTimeInterval: Self.tick)
 
+            let stats = SRCoreReadStats(core)
             let peaks = SRCoreTakePeaks(core)
             highestInput = max(highestInput, peaks.input)
-            log("peaks: input \(peaks.input), output \(peaks.output), marker \(peaks.markerInInput)")
-            ending = interruption(core: core, target: target, sampleRate: session.sampleRate, before: before)
-                ?? apply(
-                    director.update(
-                        time: ProcessInfo.processInfo.systemUptime - start,
-                        levels: .init(
-                            input: peaks.input, output: peaks.output,
-                            markerInInput: peaks.markerInInput
-                        )
-                    ),
-                    to: core
+            log("peaks: input \(peaks.input), output \(peaks.output), "
+                + "marker \(peaks.markerInInput)")
+            let time = ProcessInfo.processInfo.systemUptime - start
+            let levels = SessionDirector.Levels(
+                input: peaks.input, output: peaks.output, markerInInput: peaks.markerInInput,
+                isContinuous: isContinuous(from: previous, to: stats)
+            )
+            previous = stats
+            let ending = deadline.stopRequest.map { (reason: $0, isComplete: false) }
+                ?? interruption(
+                    core: core, target: target, sampleRate: session.sampleRate, before: before
                 )
+                ?? apply(director.update(time: time, levels: levels), to: core)
+            if let ending {
+                SRCoreSetMode(core, .silent, 0)
+                return Observation(
+                    reason: ending.reason, isComplete: ending.isComplete,
+                    highestInput: highestInput
+                )
+            }
         }
-        SRCoreSetMode(core, .silent, 0)
-        report(
-            SRCoreReadStats(core), elapsed: ProcessInfo.processInfo.systemUptime - start,
-            processor: processorSeconds() - cpuStart, highestInput: highestInput
-        )
-        return ending ?? ("unknown", false)
+    }
+
+    private func isContinuous(from earlier: SRStats, to later: SRStats) -> Bool {
+        later.frames > earlier.frames
+            && later.inputDiscontinuities == earlier.inputDiscontinuities
+            && later.outputDiscontinuities == earlier.outputDiscontinuities
+            && later.nonFiniteSamples == earlier.nonFiniteSamples
     }
 
     /// Conditions that end a run early. They are read, not observed, so nothing needs removal.
@@ -128,7 +147,6 @@ final class ExperimentRun {
         sampleRate: Double,
         before: AudioState
     ) -> (reason: String, isComplete: Bool)? {
-        if let stopReason { return (stopReason, false) }
         if SRCoreStopRequested(core) { return ("layout fault in the callback", false) }
         do {
             let isAlive = try AudioProperty(target, kAudioDevicePropertyDeviceIsAlive).value(UInt32(0))
@@ -172,7 +190,18 @@ final class ExperimentRun {
         return changes
     }
 
-    private func report(_ stats: SRStats, elapsed: Double, processor: Double, highestInput: Float) {
+    /// Call after releasing the session, when the counters no longer change.
+    private func report(
+        _ session: AudioSession,
+        processor: Double,
+        highestInput: Float
+    ) -> RunMeasurements.Outcome {
+        guard let core = session.core, let stopTime = session.stopTime else {
+            log("measured: nothing, because the device did not stop")
+            return .noCallbacks
+        }
+        let stats = SRCoreReadStats(core)
+        let elapsed = stopTime - session.startTime
         var timebase = mach_timebase_info_data_t()
         mach_timebase_info(&timebase)
         let secondsPerTick = Double(timebase.numer) / Double(timebase.denom) / 1e9
@@ -196,8 +225,9 @@ final class ExperimentRun {
               discontinuities: input \(stats.inputDiscontinuities), \
             output \(stats.outputDiscontinuities)
               overloads: \(stats.overloads), layout faults: \(stats.layoutFaults), \
-            non-finite samples: \(stats.nonFiniteSamples)
+            non-finite samples: \(stats.nonFiniteSamples), clipped: \(stats.clippedSamples)
             """)
+        return run.outcome
     }
 
     private func text(_ value: Double?) -> String {

@@ -28,6 +28,30 @@ cp "$binary" "$app/Contents/MacOS/RoutingExperiment"
 codesign --force --sign - "$app" 2>/dev/null
 : > "$output"
 
+if $direct; then executable="$binary"; else executable="$app/Contents/MacOS/RoutingExperiment"; fi
+# Identifies the experiment by its full path, never by a number read from a file.
+find_experiment() {
+    ps -axo pid=,comm= | while read -r id path; do
+        if [[ "$path" == "$executable" ]]; then echo "$id"; fi
+    done
+}
+signal_experiment() {
+    local id
+    for id in $(find_experiment); do kill "-$1" "$id" 2>/dev/null || true; done
+}
+
+if [[ -n "$(find_experiment)" ]]; then
+    echo "The experiment is already running." >&2
+    exit 1
+fi
+
+# The internal limits, plus a margin. The experiment prints a shorter limit when it starts.
+limit=800
+grace=15
+stop_at=0
+forced=false
+trap 'stop_at=$((SECONDS + grace)); signal_experiment INT' INT TERM
+
 if $direct; then
     "$binary" "$@" > "$output" 2>&1 &
 else
@@ -38,26 +62,22 @@ tail -n +1 -f "$output" &
 follower=$!
 trap 'kill "$follower" 2>/dev/null || true' EXIT
 
-read_value() { sed -n "s/^$1: //p" "$output" | head -n 1; }
-
-pid=""
-interrupted=false
-trap 'interrupted=true; [[ -z "$pid" ]] || kill -INT "$pid" 2>/dev/null || true' INT TERM
-
 started=$SECONDS
-while kill -0 "$launcher" 2>/dev/null; do
-    if [[ -z "$pid" ]]; then
-        pid="$(read_value pid)"
-        if [[ -n "$pid" ]] && $interrupted; then
-            kill -INT "$pid" 2>/dev/null || true
-        elif [[ -z "$pid" ]] && (( SECONDS - started > 30 )); then
-            echo "The experiment did not start." >&2
-            kill "$launcher" 2>/dev/null || true
-            exit 1
+has_limit=false
+while kill -0 "$launcher" 2>/dev/null || [[ -n "$(find_experiment)" ]]; do
+    if ! $has_limit; then
+        value="$(sed -n 's/^limit: \([0-9]\{1,3\}\)$/\1/p' "$output" | head -n 1)"
+        if [[ -n "$value" ]]; then
+            has_limit=true
+            limit=$value
         fi
-    elif (( SECONDS - started > $(read_value limit) )); then
-        echo "The internal deadline failed. Killing process $pid." >&2
-        kill -KILL "$pid" 2>/dev/null || true
+    fi
+    if (( stop_at > 0 )); then signal_experiment INT; fi
+    if (( SECONDS - started > limit || (stop_at > 0 && SECONDS > stop_at) )); then
+        echo "The experiment did not stop in time. Killing it." >&2
+        forced=true
+        signal_experiment KILL
+        kill "$launcher" 2>/dev/null || true
         break
     fi
     sleep 0.5 || true
@@ -66,7 +86,7 @@ wait "$launcher" 2>/dev/null || true
 sleep 0.5
 echo "log: ${output#"$PWD"/}" >&2
 
-if grep -q '^result: passed$' "$output"; then
+if ! $forced && [[ "$(tail -n 1 "$output")" == "result: passed" ]]; then
     exit 0
 fi
 grep -qE '^(result|error): ' "$output" || echo "The process ended without a result." >&2

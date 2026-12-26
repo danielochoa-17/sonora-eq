@@ -33,7 +33,7 @@ to do at each step.
 | --- | --- |
 | `--seconds N` | Length of a silent run, or of the playback part. Default 10, maximum 600 |
 | `--confirm-physical UID` | Accept a device whose owner is unknown. Use it only for real hardware |
-| `--coexistence` | Allow another default output, such as eqMac. The target must still be physical |
+| `--coexistence` | Allow another default output, such as eqMac. Playback is always 20 dB lower |
 | `--simulate-hang` | Block the process, to test the deadline |
 
 `run.sh --direct run ...` runs the bare executable, to compare how macOS assigns permission.
@@ -43,8 +43,9 @@ be mistaken for the captured audio.
 
 ## Stop and recover
 
-- Press Control-C. The experiment stops and releases its audio objects.
-- If it hangs, an internal deadline ends it. The script kills it if that fails.
+- Press Control-C. The experiment stops and releases its audio objects. If it does not
+  stop within 15 seconds, the script kills it.
+- If it hangs, an internal deadline ends it. The script has its own, longer deadline.
 - If ordinary sound does not return, run `pkill -9 -x RoutingExperiment`. If that does not help,
   select another output in Sound settings and then the original one. As a last resort, restart
   the Mac.

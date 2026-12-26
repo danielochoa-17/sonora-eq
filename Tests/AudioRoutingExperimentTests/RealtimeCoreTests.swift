@@ -68,7 +68,9 @@ final class RealtimeCoreTests: XCTestCase {
     }
 
     func testExtraOutputChannelsStaySilent() throws {
-        let harness = try Harness(Self.interleaved)
+        let harness = try Harness(
+            Self.route(input: (0, 0, 0, 1), output: (0, 0, 0, 1), outputChannels: 4)
+        )
         SRCoreSetMode(harness.core, .play, 1)
         let output = harness.process(input: [.init(2, [0.5, 0.25])], outputChannels: [4])
         XCTAssertEqual(output, [[0.5, 0.25, 0, 0]])
@@ -80,6 +82,8 @@ final class RealtimeCoreTests: XCTestCase {
             [.init(2, stereo, isDisabled: true)],
             [.init(1, [0.5, 0.5, 0.5])],
             [.init(2, [0.5, 0.5])],
+            // A stream that appeared after the layout was approved.
+            [.init(2, stereo), .init(2, stereo)],
         ]
         for input in faults {
             let harness = try Harness(Self.interleaved)
@@ -87,7 +91,16 @@ final class RealtimeCoreTests: XCTestCase {
             XCTAssertEqual(harness.process(input: input, frames: 3), [silence(6)])
             XCTAssertEqual(SRCoreReadStats(harness.core).layoutFaults, 1)
             XCTAssertTrue(SRCoreStopRequested(harness.core))
+            XCTAssertEqual(harness.process(input: [.init(2, stereo)]), [silence(6)])
         }
+    }
+
+    func testLimitsPlaybackToFullScale() throws {
+        let harness = try Harness(Self.interleaved)
+        SRCoreSetMode(harness.core, .play, 1)
+        let loud: [Float] = [100, -100, .greatestFiniteMagnitude, 1]
+        XCTAssertEqual(harness.process(input: [.init(2, loud)]), [[1, -1, 1, 1]])
+        XCTAssertEqual(SRCoreReadStats(harness.core).clippedSamples, 3)
     }
 
     func testReplacesNonFiniteSamples() throws {
@@ -156,13 +169,19 @@ final class RealtimeCoreTests: XCTestCase {
 
     private static func route(
         input: (UInt32, UInt32, UInt32, UInt32),
-        output: (UInt32, UInt32, UInt32, UInt32)
+        output: (UInt32, UInt32, UInt32, UInt32),
+        outputChannels: UInt32? = nil
     ) -> SRRoute {
-        SRRoute(
-            inputLeft: SRChannel(buffer: input.0, channel: input.1),
-            inputRight: SRChannel(buffer: input.2, channel: input.3),
-            outputLeft: SRChannel(buffer: output.0, channel: output.1),
-            outputRight: SRChannel(buffer: output.2, channel: output.3)
+        func channel(_ buffer: UInt32, _ channel: UInt32, of count: UInt32) -> SRChannel {
+            SRChannel(buffer: buffer, channel: channel, channelCount: count)
+        }
+        let outputCount = outputChannels ?? output.3 + 1
+        return SRRoute(
+            inputBufferCount: input.2 + 1, outputBufferCount: output.2 + 1,
+            inputLeft: channel(input.0, input.1, of: input.3 + 1),
+            inputRight: channel(input.2, input.3, of: input.3 + 1),
+            outputLeft: channel(output.0, output.1, of: outputCount),
+            outputRight: channel(output.2, output.3, of: outputCount)
         )
     }
 }

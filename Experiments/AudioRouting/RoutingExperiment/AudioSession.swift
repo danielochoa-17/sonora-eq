@@ -16,7 +16,12 @@ enum AudioSessionError: Error {
 final class AudioSession {
     private static let streamWaitSeconds = 2.0
 
+    /// Never freed. If removing the callback fails, Core Audio could still use it, and the
+    /// process ends soon after the session.
     private(set) var core: OpaquePointer?
+    private(set) var startTime = 0.0
+    /// Set when the device stops.
+    private(set) var stopTime: Double?
     private(set) var sampleRate = 0.0
     private var cleanup = CleanupStack()
 
@@ -51,10 +56,6 @@ final class AudioSession {
             throw AudioSessionError.callbackCoreUnavailable(sampleRate: sampleRate)
         }
         self.core = core
-        cleanup.add("callback core") { [self] in
-            self.core = nil
-            SRCoreDestroy(core)
-        }
         try startCallback(on: device, core: core)
     }
 
@@ -180,13 +181,15 @@ final class AudioSession {
                 AudioDeviceDestroyIOProcID(device, callback), "Removing the callback"
             )
         }
+        try observeOverloads(of: device, core: core)
+        startTime = ProcessInfo.processInfo.systemUptime
         try CoreAudioError.check(
             AudioDeviceStart(device, callback), "Starting the aggregate device"
         )
-        cleanup.add("device") {
+        cleanup.add("device") { [self] in
             try CoreAudioError.check(AudioDeviceStop(device, callback), "Stopping the device")
+            stopTime = ProcessInfo.processInfo.systemUptime
         }
-        try observeOverloads(of: device, core: core)
     }
 
     private func observeOverloads(of device: AudioObjectID, core: OpaquePointer) throws {

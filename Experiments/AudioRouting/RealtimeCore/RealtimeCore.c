@@ -30,6 +30,7 @@ struct SRCore {
     _Atomic uint64_t frames;
     _Atomic uint64_t layoutFaults;
     _Atomic uint64_t nonFiniteSamples;
+    _Atomic uint64_t clippedSamples;
     _Atomic uint64_t inputDiscontinuities;
     _Atomic uint64_t outputDiscontinuities;
     _Atomic uint64_t overloads;
@@ -96,6 +97,7 @@ SRStats SRCoreReadStats(const SRCore *core) {
         .frames = atomic_load(&core->frames),
         .layoutFaults = atomic_load(&core->layoutFaults),
         .nonFiniteSamples = atomic_load(&core->nonFiniteSamples),
+        .clippedSamples = atomic_load(&core->clippedSamples),
         .inputDiscontinuities = atomic_load(&core->inputDiscontinuities),
         .outputDiscontinuities = atomic_load(&core->outputDiscontinuities),
         .overloads = atomic_load(&core->overloads),
@@ -143,7 +145,8 @@ static bool viewChannel(const AudioBufferList *list, SRChannel channel, ChannelV
     }
     const AudioBuffer *buffer = &list->mBuffers[channel.buffer];
     // Core Audio passes a null pointer with a nonzero size for a disabled stream.
-    if (buffer->mData == NULL || channel.channel >= buffer->mNumberChannels) {
+    if (buffer->mData == NULL || buffer->mNumberChannels != channel.channelCount
+        || channel.channel >= channel.channelCount) {
         return false;
     }
     view->samples = (float *)buffer->mData + channel.channel;
@@ -181,6 +184,14 @@ static float cleanSample(float sample, uint64_t *rejected) {
     return 0;
 }
 
+static float limitSample(float sample, uint64_t *clipped) {
+    if (fabsf(sample) <= 1) {
+        return sample;
+    }
+    *clipped += 1;
+    return copysignf(1, sample);
+}
+
 static void measureMarker(SRCore *core, float sample) {
     core->sumCos += sample * core->phaseCos;
     core->sumSin += sample * core->phaseSin;
@@ -214,6 +225,7 @@ static void render(SRCore *core, ChannelView inLeft, ChannelView inRight,
     const float gain = mode == SRModePlay
         ? atomic_load_explicit(&core->gain, memory_order_relaxed) : 0;
     uint64_t rejected = 0;
+    uint64_t clipped = 0;
     float inputPeak = 0;
     float outputPeak = 0;
 
@@ -226,8 +238,8 @@ static void render(SRCore *core, ChannelView inLeft, ChannelView inRight,
         const float marker = mode == SRModeMarker
             ? SRMarkerAmplitude * (float)core->phaseSin : 0;
         advancePhase(core);
-        const float playedLeft = left * gain + marker;
-        const float playedRight = right * gain + marker;
+        const float playedLeft = limitSample(left * gain + marker, &clipped);
+        const float playedRight = limitSample(right * gain + marker, &clipped);
         outLeft.samples[frame * outLeft.stride] = playedLeft;
         outRight.samples[frame * outRight.stride] = playedRight;
         outputPeak = fmaxf(outputPeak, fmaxf(fabsf(playedLeft), fabsf(playedRight)));
@@ -237,6 +249,9 @@ static void render(SRCore *core, ChannelView inLeft, ChannelView inRight,
     raisePeak(&core->outputPeak, outputPeak);
     if (rejected > 0) {
         add(&core->nonFiniteSamples, rejected);
+    }
+    if (clipped > 0) {
+        add(&core->clippedSamples, clipped);
     }
 }
 
@@ -263,9 +278,15 @@ OSStatus SRCoreIOProc(AudioObjectID device,
     const uint64_t start = mach_absolute_time();
     SRCore *core = clientData;
     silence(output);
+    // A fault is final, so playback cannot resume before the control thread reacts.
+    if (atomic_load_explicit(&core->stopRequested, memory_order_relaxed)) {
+        return noErr;
+    }
 
     ChannelView inLeft, inRight, outLeft, outRight;
-    const bool usable = viewChannel(input, core->route.inputLeft, &inLeft)
+    const bool usable = input->mNumberBuffers == core->route.inputBufferCount
+        && output->mNumberBuffers == core->route.outputBufferCount
+        && viewChannel(input, core->route.inputLeft, &inLeft)
         && viewChannel(input, core->route.inputRight, &inRight)
         && viewChannel(output, core->route.outputLeft, &outLeft)
         && viewChannel(output, core->route.outputRight, &outRight)
