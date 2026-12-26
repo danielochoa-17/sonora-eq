@@ -71,10 +71,10 @@ final class ExperimentRun {
             observation.isComplete = false
             observation.reason = "inconclusive: no sound was captured"
         }
+        log("exit reason: \(observation.reason)")
         let changes = try settledChanges(since: before)
         log(changes.isEmpty
             ? "state: unchanged" : "state changed:\n" + changes.joined(separator: "\n"))
-        log("exit reason: \(observation.reason)")
         return observation.isComplete && failures.isEmpty && changes.isEmpty
     }
 
@@ -205,14 +205,15 @@ final class ExperimentRun {
         return nil
     }
 
+    /// Compares repeatedly, because the aggregate device can vanish while it is being read.
     private func settledChanges(since before: AudioState) throws -> [String] {
         let limit = Date().addingTimeInterval(Self.settleLimit)
-        var changes = try AudioSystem.state().changes(since: before)
-        while !changes.isEmpty, Date() < limit {
+        while true {
+            let comparison = Result { try AudioSystem.state().changes(since: before) }
+            if case .success(let changes) = comparison, changes.isEmpty { return [] }
+            guard Date() < limit else { return try comparison.get() }
             Thread.sleep(forTimeInterval: Self.tick)
-            changes = try AudioSystem.state().changes(since: before)
         }
-        return changes
     }
 
     /// Call after releasing the session, when the counters no longer change.
