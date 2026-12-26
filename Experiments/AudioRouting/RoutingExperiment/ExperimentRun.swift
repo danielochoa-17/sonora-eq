@@ -110,13 +110,13 @@ final class ExperimentRun {
             Thread.sleep(forTimeInterval: Self.tick)
 
             // These reads can block, so they come before the levels that drive the next decision.
-            let early = interruption(session, core: core, target: target, before: before)
-                ?? deadline.stopRequest.map { (reason: $0, isComplete: false) }
+            // A stop request is checked on both sides of them.
+            let early = stopped(by: deadline)
+                ?? interruption(session, core: core, target: target, before: before)
+                ?? stopped(by: deadline)
             let stats = SRCoreReadStats(core)
             let peaks = SRCoreTakePeaks(core)
             highestInput = max(highestInput, peaks.input)
-            log("peaks: input \(peaks.input), output \(peaks.output), "
-                + "marker \(peaks.markerInInput)")
             let now = ProcessInfo.processInfo.systemUptime
             let expectedFrames = (now - previousTime) * session.sampleRate
             previousTime = now
@@ -129,6 +129,9 @@ final class ExperimentRun {
             previous = stats
             let ending = early
                 ?? apply(director.update(time: now - start, levels: levels), to: core)
+            // Logged after the decision, because writing can block.
+            log("peaks: input \(peaks.input), output \(peaks.output), "
+                + "marker \(peaks.markerInInput)")
             if let ending {
                 SRCoreSetMode(core, .silent, 0)
                 return Observation(
@@ -175,6 +178,10 @@ final class ExperimentRun {
         } catch {
             return ("the output could not be read: \(error)", false)
         }
+    }
+
+    private func stopped(by deadline: Deadline) -> (reason: String, isComplete: Bool)? {
+        deadline.stopRequest.map { (reason: $0, isComplete: false) }
     }
 
     private func changedDefaultOutput(since before: AudioState) throws -> String? {
