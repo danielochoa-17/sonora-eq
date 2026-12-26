@@ -1,0 +1,82 @@
+#ifndef SONORA_REALTIME_CORE_H
+#define SONORA_REALTIME_CORE_H
+
+#include <CoreAudio/CoreAudio.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+CF_ASSUME_NONNULL_BEGIN
+
+/// One audio channel inside an AudioBufferList.
+typedef struct {
+    uint32_t buffer;
+    uint32_t channel;
+} SRChannel;
+
+/// The streams the callback may use. Every other stream is ignored or silenced.
+typedef struct {
+    SRChannel inputLeft;
+    SRChannel inputRight;
+    SRChannel outputLeft;
+    SRChannel outputRight;
+} SRRoute;
+
+typedef CF_ENUM(uint32_t, SRMode) {
+    SRModeSilent = 0,
+    /// Plays captured audio multiplied by the gain.
+    SRModePlay = 1,
+    /// Plays only the marker tone. Captured audio never reaches the output.
+    SRModeMarker = 2,
+};
+
+typedef struct {
+    uint64_t callbacks;
+    uint64_t frames;
+    uint64_t layoutFaults;
+    uint64_t nonFiniteSamples;
+    uint64_t inputDiscontinuities;
+    uint64_t outputDiscontinuities;
+    uint64_t overloads;
+    uint64_t totalProcessingTicks;
+    uint64_t maxProcessingTicks;
+    uint32_t minFramesPerCallback;
+    uint32_t maxFramesPerCallback;
+} SRStats;
+
+/// Peaks are linear amplitudes since the previous read.
+typedef struct {
+    float input;
+    float output;
+    /// Amplitude of the marker frequency found in the captured audio.
+    float markerInInput;
+} SRPeaks;
+
+typedef struct SRCore SRCore;
+
+/// Linear amplitude of the emitted marker tone.
+extern const float SRMarkerAmplitude;
+
+/// Returns NULL if the sample rate is unusable or memory is unavailable. Starts silent.
+SRCore *_Nullable SRCoreCreate(double sampleRate, SRRoute route);
+/// Call only after the device has stopped calling the callback.
+void SRCoreDestroy(SRCore *core);
+
+/// Gain is clamped to 0...1, so the experiment can never raise the level.
+void SRCoreSetMode(SRCore *core, SRMode mode, float gain);
+void SRCoreCountOverload(SRCore *core);
+bool SRCoreStopRequested(const SRCore *core);
+SRStats SRCoreReadStats(const SRCore *core);
+SRPeaks SRCoreTakePeaks(SRCore *core);
+
+/// AudioDeviceIOProc. The client data must be the SRCore.
+OSStatus SRCoreIOProc(AudioObjectID device,
+                      const AudioTimeStamp *now,
+                      const AudioBufferList *input,
+                      const AudioTimeStamp *inputTime,
+                      AudioBufferList *output,
+                      const AudioTimeStamp *outputTime,
+                      void *_Nullable clientData);
+
+CF_ASSUME_NONNULL_END
+
+#endif

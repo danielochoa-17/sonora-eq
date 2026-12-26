@@ -17,6 +17,17 @@ let package = Package(
             dependencies: ["SharedModels"],
             path: "Packages/PresetManager"
         ),
+        // M1 experiment. No production target may depend on these.
+        .target(name: "RealtimeCore", path: "Experiments/AudioRouting/RealtimeCore"),
+        .target(
+            name: "RoutingSupport",
+            dependencies: ["SonoraDSP"],
+            path: "Experiments/AudioRouting/RoutingSupport"
+        ),
+        .testTarget(
+            name: "AudioRoutingExperimentTests",
+            dependencies: ["RealtimeCore", "RoutingSupport"]
+        ),
         .testTarget(name: "SharedModelsTests", dependencies: ["SharedModels"]),
         .testTarget(name: "SonoraDSPTests", dependencies: ["SonoraDSP"]),
         .testTarget(
