@@ -7,6 +7,10 @@
 3. Run `swift build` and `swift test`.
 4. Open a pull request to `main`. Say what changed, why, and how you tested it.
 
+Claude Code users can run `/sonora-review` for a local review of the current branch, or
+`/sonora-review 12` for pull request 12. It only reports findings and does not replace
+human review.
+
 Do not commit directly to `main`. CI must pass before merging.
 Write commit subjects as `type: summary`, for example `fix: reject blank preset names`.
 

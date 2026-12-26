@@ -1,37 +1,67 @@
 # Instructions for coding agents
 
-Read `Documentation/ARCHITECTURE.md` and `CONTRIBUTING.md` before changing code.
-The standards in `CONTRIBUTING.md` apply to agents too.
+Sonora EQ is a Swift package for a future system-wide macOS equalizer. The current
+milestone is M0, project foundation: there is no app and no audio functionality yet.
 
-## Scope
-
-The current milestone is M0, project foundation. Do not add audio capture, Process
-Taps, aggregate devices, sample processing, audio routing, equalizer controls or
-product UI until the project owner opens a milestone for them.
-
-Do not create empty modules for planned work.
-
-## Rules
-
-- Follow the dependency direction in `Documentation/ARCHITECTURE.md`.
-- Do not present the system-wide audio design as validated. It is not.
-- Do not make unrelated changes.
-- Update the documentation in the same change when behavior or structure changes.
-
-## Git
-
-- Work on a branch, never directly on `main`.
-- Push, open pull requests or rewrite history only with explicit authorization.
-- Do not commit build artifacts, credentials or machine-specific paths.
-
-## Before reporting completion
-
-Run these and report the real results, including failures and skipped steps:
+## Commands
 
 ```sh
 swift package resolve
 swift build
 swift test
+swift test --filter PresetCodecTests   # one test class
 ```
 
-Separate what you verified from what you assume.
+## Where things are
+
+- `Packages/<Module>`: sources. `Tests/<Module>Tests`: tests.
+- `Package.swift`: every module and its dependencies.
+- `Documentation/ARCHITECTURE.md`: module responsibilities, dependency direction and
+  open questions. Read it before adding a file, module or dependency.
+- `Documentation/ADR/`: decisions already made. Read the relevant one before changing it.
+- `CONTRIBUTING.md`: branch, commit and engineering standards. They apply to agents too.
+
+## How to work
+
+1. Read the code and tests around the change first. Follow the patterns you find.
+2. Make the smallest change that solves the problem. Mention unrelated issues instead
+   of fixing them.
+3. For a bug, find the cause and write a test that fails before the fix.
+4. Update documentation in the same change when it would become false.
+5. Run the build and all tests before saying the work is done.
+
+If a routine detail is unclear, choose the simplest reversible option and say so.
+
+## Project conventions
+
+- Models are valid by construction. Validate in the throwing initializer, and make
+  `init(from:)` call it so decoded data cannot skip validation.
+- Throw typed errors that say what was wrong. Do not hide failures with `try?`, an empty
+  `catch`, a force unwrap or a default value.
+- State units in documentation comments: Hz, dB, linear amplitude or radians.
+- Handle NaN, infinity and range limits in numeric code, and test them.
+- Comments explain why. The code should already show what.
+
+## Ask the project owner first
+
+- Starting work from a later milestone: audio capture, Process Taps, aggregate devices,
+  sample processing, routing, equalizer controls or product UI.
+- Adding a third-party dependency.
+- Changing the preset file format, the deployment target, CI or the license.
+- Pushing, opening a pull request or rewriting history, unless already authorized.
+
+## Never
+
+- Commit directly to `main`.
+- Weaken, skip or delete a test to make CI pass.
+- Commit credentials, personal data, machine-specific paths or build artifacts.
+- Create empty modules for planned work.
+- Describe the system-wide audio design as validated. It is not.
+- Claim a result you did not observe. Report failures and skipped steps, and separate
+  what you verified from what you assume.
+
+## Maintaining this file
+
+Add a rule when an agent makes a real mistake that the rule would prevent. Remove rules
+that are obsolete or that tooling already enforces. Link to other documents instead of
+copying them.
