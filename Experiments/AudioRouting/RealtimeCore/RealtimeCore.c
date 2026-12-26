@@ -86,10 +86,6 @@ void SRCoreSetMode(SRCore *core, SRMode mode, float gain) {
     atomic_store(&core->mode, mode);
 }
 
-void SRCoreCountOverload(SRCore *core) {
-    atomic_fetch_add_explicit(&core->overloads, 1, memory_order_relaxed);
-}
-
 bool SRCoreStopRequested(const SRCore *core) {
     return atomic_load(&core->stopRequested);
 }
@@ -128,6 +124,17 @@ static void raisePeak(_Atomic float *peak, float value) {
     if (value > atomic_load_explicit(peak, memory_order_relaxed)) {
         atomic_store_explicit(peak, value, memory_order_relaxed);
     }
+}
+
+OSStatus SRCoreOverloadListener(AudioObjectID device,
+                                UInt32 addressCount,
+                                const AudioObjectPropertyAddress *addresses,
+                                void *clientData) {
+    (void)device;
+    (void)addressCount;
+    (void)addresses;
+    add(&((SRCore *)clientData)->overloads, 1);
+    return noErr;
 }
 
 static bool viewChannel(const AudioBufferList *list, SRChannel channel, ChannelView *view) {

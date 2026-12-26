@@ -63,7 +63,6 @@ void SRCoreDestroy(SRCore *core);
 
 /// Gain is clamped to 0...1, so the experiment can never raise the level.
 void SRCoreSetMode(SRCore *core, SRMode mode, float gain);
-void SRCoreCountOverload(SRCore *core);
 bool SRCoreStopRequested(const SRCore *core);
 SRStats SRCoreReadStats(const SRCore *core);
 SRPeaks SRCoreTakePeaks(SRCore *core);
@@ -76,6 +75,13 @@ OSStatus SRCoreIOProc(AudioObjectID device,
                       AudioBufferList *output,
                       const AudioTimeStamp *outputTime,
                       void *_Nullable clientData);
+
+/// AudioObjectPropertyListenerProc that counts device overloads. The client data must be the
+/// SRCore. Core Audio can call it on the I/O thread.
+OSStatus SRCoreOverloadListener(AudioObjectID device,
+                                UInt32 addressCount,
+                                const AudioObjectPropertyAddress *addresses,
+                                void *_Nullable clientData);
 
 CF_ASSUME_NONNULL_END
 

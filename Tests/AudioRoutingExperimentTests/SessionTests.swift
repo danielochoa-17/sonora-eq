@@ -1,0 +1,156 @@
+import RealtimeCore
+import RoutingSupport
+import XCTest
+
+private typealias Levels = SessionDirector.Levels
+
+private let quiet = Levels(input: 0, output: 0, markerInInput: 0)
+private let reference = Levels(input: 0.1, output: 0, markerInInput: 0)
+private let marker = Levels(input: 0, output: 0.03, markerInInput: 0)
+private let capturedMarker = Levels(input: 0.03, output: 0.03, markerInInput: 0.03)
+
+final class SessionDirectorTests: XCTestCase {
+    func testSilentRunNeverPlaysCapturedAudio() {
+        var session = Simulation(.silent, seconds: 2)
+        XCTAssertEqual(session.run { _, _ in reference }, .completed)
+        XCTAssertEqual(session.played, [.silent])
+        XCTAssertEqual(session.time, 2, accuracy: 0.11)
+    }
+
+    func testSelfCaptureCheckPasses() {
+        var session = Simulation(.selfCapture, seconds: 10)
+        XCTAssertEqual(session.run(cooperate), .completed)
+        XCTAssertEqual(session.played, [.silent, .marker])
+    }
+
+    func testPlaybackFollowsCheckAndCoversEveryLevel() {
+        var session = Simulation(.playback, seconds: 60)
+        XCTAssertEqual(session.run(cooperate), .completed)
+        XCTAssertEqual(session.played, [
+            .silent, .marker, .silent,
+            .captured(gain: 1), .captured(gain: 0.1), .captured(gain: 0), .captured(gain: 1),
+        ])
+        XCTAssertLessThan(
+            session.time, SessionDirector.longestDuration(program: .playback, seconds: 60)
+        )
+    }
+
+    func testCapturedMarkerEndsRunBeforePlayback() {
+        var session = Simulation(.playback, seconds: 10)
+        let ending = session.run { playback, instruction in
+            playback == .marker ? capturedMarker : cooperate(playback, instruction)
+        }
+        XCTAssertEqual(ending, .selfCaptured)
+        XCTAssertEqual(session.played, [.silent, .marker])
+    }
+
+    func testMissingOrEndlessReferenceIsInconclusive() {
+        for levels in [quiet, reference] {
+            var session = Simulation(.playback, seconds: 10)
+            guard case .inconclusive = session.run({ _, _ in levels }) else {
+                return XCTFail("Expected inconclusive for \(levels)")
+            }
+            XCTAssertEqual(session.played, [.silent])
+        }
+    }
+}
+
+final class SessionSupportTests: XCTestCase {
+    private struct StepError: Error {}
+
+    func testCleanupRunsInReverseAndContinuesAfterFailure() {
+        var released: [String] = []
+        var cleanup = CleanupStack()
+        cleanup.add("tap") { released.append("tap") }
+        cleanup.add("device") {
+            released.append("device")
+            throw StepError()
+        }
+        cleanup.add("callback") { released.append("callback") }
+        XCTAssertEqual(cleanup.releaseAll().map(\.step), ["device"])
+        XCTAssertEqual(released, ["callback", "device", "tap"])
+        XCTAssertTrue(cleanup.releaseAll().isEmpty)
+        XCTAssertEqual(released.count, 3)
+    }
+
+    func testStateNamesEachChange() {
+        let before = AudioState(settings: ["volume": "0.5", "rate": "48000", "old": "1"])
+        let after = AudioState(settings: ["volume": "0.6", "rate": "48000", "new": "2"])
+        XCTAssertEqual(after.changes(since: before), [
+            "new: absent -> 2", "old: 1 -> absent", "volume: 0.5 -> 0.6",
+        ])
+        XCTAssertTrue(before.changes(since: before).isEmpty)
+    }
+
+    func testLayoutMapsStereoToFirstOutputPair() throws {
+        let interleaved = try layout(input: [2], output: [4]).route()
+        XCTAssertEqual(interleaved.inputRight.buffer, 0)
+        XCTAssertEqual(interleaved.inputRight.channel, 1)
+        XCTAssertEqual(interleaved.outputRight.channel, 1)
+
+        let separate = try layout(input: [1, 1], output: [1, 1]).route()
+        XCTAssertEqual(separate.inputRight.buffer, 1)
+        XCTAssertEqual(separate.outputRight.buffer, 1)
+        XCTAssertEqual(separate.outputRight.channel, 0)
+    }
+
+    func testLayoutRejectsMicrophonesAndUnsupportedStreams() {
+        assertRejected(
+            layout(deviceInputs: 1, input: [1, 2], output: [2]),
+            .ambiguousInput(deviceInputStreams: 1)
+        )
+        assertRejected(
+            layout(input: [2, 2], output: [2]), .unsupportedInput(channelsPerBuffer: [2, 2])
+        )
+        assertRejected(layout(input: [2], output: [1]), .unsupportedOutput(channelsPerBuffer: [1]))
+        assertRejected(layout(input: [2], output: []), .unsupportedOutput(channelsPerBuffer: []))
+    }
+
+    private func layout(deviceInputs: Int = 0, input: [Int], output: [Int]) -> StreamLayout {
+        StreamLayout(deviceInputStreams: deviceInputs, inputChannels: input, outputChannels: output)
+    }
+
+    private func assertRejected(
+        _ layout: StreamLayout,
+        _ expected: StreamLayoutError,
+        line: UInt = #line
+    ) {
+        XCTAssertThrowsError(try layout.route(), line: line) {
+            XCTAssertEqual($0 as? StreamLayoutError, expected, line: line)
+        }
+    }
+}
+
+/// An operator who follows each instruction.
+private func cooperate(_ playback: SessionDirector.Playback, _ instruction: String) -> Levels {
+    if playback == .marker { return marker }
+    return instruction.hasPrefix("Stop") ? quiet : reference
+}
+
+/// Drives a director with synthetic time and levels.
+private struct Simulation {
+    private var director: SessionDirector
+    private(set) var played: [SessionDirector.Playback] = [.silent]
+    private(set) var time = 0.0
+
+    init(_ program: RunOptions.Program, seconds: Double) {
+        director = SessionDirector(program: program, seconds: seconds)
+    }
+
+    /// Returns nil if the director exceeds any allowed duration.
+    mutating func run(
+        _ levels: (SessionDirector.Playback, String) -> Levels
+    ) -> SessionDirector.Ending? {
+        while time < 1_000 {
+            time += 0.1
+            let current = played.last ?? .silent
+            switch director.update(time: time, levels: levels(current, director.instruction)) {
+            case .end(let ending):
+                return ending
+            case .play(let next):
+                if next != current { played.append(next) }
+            }
+        }
+        return nil
+    }
+}

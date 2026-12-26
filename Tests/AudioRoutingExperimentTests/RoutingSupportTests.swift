@@ -14,12 +14,13 @@ final class ExperimentCommandTests: XCTestCase {
     func testReadsEveryOption() throws {
         let options = try runOptions(
             "--output", "usb", "--seconds", "600", "--playback", "--self-capture",
-            "--confirm-physical", "usb", "--coexistence"
+            "--confirm-physical", "usb", "--coexistence", "--simulate-hang"
         )
         XCTAssertEqual(options.program, .playback)
         XCTAssertEqual(options.seconds, 600)
         XCTAssertEqual(options.output.confirmedPhysicalUID, "usb")
         XCTAssertTrue(options.output.allowsCoexistence)
+        XCTAssertTrue(options.simulatesHang)
     }
 
     func testRejectsInvalidDurations() {

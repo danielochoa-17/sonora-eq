@@ -21,8 +21,13 @@ let package = Package(
         .target(name: "RealtimeCore", path: "Experiments/AudioRouting/RealtimeCore"),
         .target(
             name: "RoutingSupport",
-            dependencies: ["SonoraDSP"],
+            dependencies: ["RealtimeCore", "SonoraDSP"],
             path: "Experiments/AudioRouting/RoutingSupport"
+        ),
+        .executableTarget(
+            name: "RoutingExperiment",
+            dependencies: ["RealtimeCore", "RoutingSupport"],
+            path: "Experiments/AudioRouting/RoutingExperiment"
         ),
         .testTarget(
             name: "AudioRoutingExperimentTests",

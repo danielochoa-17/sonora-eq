@@ -49,6 +49,8 @@ public struct RunOptions: Equatable, Sendable {
     public let output: OutputPolicy
     public let program: Program
     public let seconds: Double
+    /// Blocks the main thread after starting, to test that the deadline ends the process.
+    public let simulatesHang: Bool
 
     init(arguments: ArraySlice<String>) throws {
         var remaining = arguments
@@ -57,6 +59,7 @@ public struct RunOptions: Equatable, Sendable {
         var allowsCoexistence = false
         var program = Program.silent
         var seconds = Self.defaultSeconds
+        var simulatesHang = false
 
         while let option = remaining.popFirst() {
             switch option {
@@ -73,6 +76,8 @@ public struct RunOptions: Equatable, Sendable {
                 program = .playback
             case "--coexistence":
                 allowsCoexistence = true
+            case "--simulate-hang":
+                simulatesHang = true
             default:
                 throw ExperimentCommandError.unknownArgument(option)
             }
@@ -85,6 +90,7 @@ public struct RunOptions: Equatable, Sendable {
         )
         self.program = program
         self.seconds = seconds
+        self.simulatesHang = simulatesHang
     }
 
     private static func value(
