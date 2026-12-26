@@ -9,6 +9,7 @@ enum AudioSessionError: Error {
     case clockNotApplied(expected: String, actual: String)
     case driftCompensationNotApplied
     case streamsNotReady
+    case cancelled(String)
 }
 
 /// A running tap, private aggregate device and callback.
@@ -24,11 +25,17 @@ final class AudioSession {
     private(set) var stopTime: Double?
     private(set) var sampleRate = 0.0
     private var cleanup = CleanupStack()
+    private var approved: (device: AudioObjectID, target: AudioObjectID, layout: StreamLayout)?
 
     /// Creates and starts everything. If a step fails, the earlier steps are released.
-    init(target: (id: AudioObjectID, device: OutputDevice)) throws {
+    ///
+    /// - Parameter cancellation: Checked just before audio starts. Returns why it must not.
+    init(
+        target: (id: AudioObjectID, device: OutputDevice),
+        cancellation: () throws -> String?
+    ) throws {
         do {
-            try start(target)
+            try start(target, cancellation: cancellation)
         } catch {
             for failure in release() { log("cleanup failed: \(failure)") }
             throw error
@@ -39,11 +46,22 @@ final class AudioSession {
         cleanup.releaseAll()
     }
 
-    private func start(_ target: (id: AudioObjectID, device: OutputDevice)) throws {
+    /// Whether the streams still have the layout and formats that were approved.
+    func hasApprovedLayout() throws -> Bool {
+        guard let approved else { return false }
+        try verifyFormats(of: approved.device)
+        return try readLayout(of: approved.device, target: approved.target) == approved.layout
+    }
+
+    private func start(
+        _ target: (id: AudioObjectID, device: OutputDevice),
+        cancellation: () throws -> String?
+    ) throws {
         let tap = try createTap()
         let tapUID = try AudioProperty(tap, kAudioTapPropertyUID).string()
         let device = try createAggregate(outputUID: target.device.uid, tapUID: tapUID)
         let layout = try waitForStreams(of: device, target: target.id)
+        approved = (device, target.id, layout)
         log("layout: \(layout)")
         let route = try layout.route()
         try verifyFormats(of: device)
@@ -56,7 +74,7 @@ final class AudioSession {
             throw AudioSessionError.callbackCoreUnavailable(sampleRate: sampleRate)
         }
         self.core = core
-        try startCallback(on: device, core: core)
+        try startCallback(on: device, core: core, cancellation: cancellation)
     }
 
     private func createTap() throws -> AudioObjectID {
@@ -109,19 +127,26 @@ final class AudioSession {
     ) throws -> StreamLayout {
         let limit = Date().addingTimeInterval(Self.streamWaitSeconds)
         while Date() < limit {
-            let layout = StreamLayout(
-                deviceInputStreams: try AudioSystem.streamCount(
-                    of: target, scope: kAudioObjectPropertyScopeInput
-                ),
-                inputChannels: try channels(of: device, scope: kAudioObjectPropertyScopeInput),
-                outputChannels: try channels(of: device, scope: kAudioObjectPropertyScopeOutput)
-            )
+            let layout = try readLayout(of: device, target: target)
             if !layout.inputChannels.isEmpty, !layout.outputChannels.isEmpty {
                 return layout
             }
             Thread.sleep(forTimeInterval: 0.05)
         }
         throw AudioSessionError.streamsNotReady
+    }
+
+    private func readLayout(
+        of device: AudioObjectID,
+        target: AudioObjectID
+    ) throws -> StreamLayout {
+        StreamLayout(
+            deviceInputStreams: try AudioSystem.streamCount(
+                of: target, scope: kAudioObjectPropertyScopeInput
+            ),
+            inputChannels: try channels(of: device, scope: kAudioObjectPropertyScopeInput),
+            outputChannels: try channels(of: device, scope: kAudioObjectPropertyScopeOutput)
+        )
     }
 
     private func channels(
@@ -141,7 +166,6 @@ final class AudioSession {
             for stream in streams {
                 let format = try AudioProperty(stream, kAudioStreamPropertyVirtualFormat)
                     .value(AudioStreamBasicDescription())
-                log("stream format: \(format)")
                 guard format.mFormatID == kAudioFormatLinearPCM,
                       format.mFormatFlags & kAudioFormatFlagIsFloat != 0,
                       format.mBitsPerChannel == 32 else {
@@ -167,7 +191,11 @@ final class AudioSession {
         }
     }
 
-    private func startCallback(on device: AudioObjectID, core: OpaquePointer) throws {
+    private func startCallback(
+        on device: AudioObjectID,
+        core: OpaquePointer,
+        cancellation: () throws -> String?
+    ) throws {
         var callback: AudioDeviceIOProcID?
         try CoreAudioError.check(
             AudioDeviceCreateIOProcID(
@@ -182,6 +210,7 @@ final class AudioSession {
             )
         }
         try observeOverloads(of: device, core: core)
+        if let reason = try cancellation() { throw AudioSessionError.cancelled(reason) }
         startTime = ProcessInfo.processInfo.systemUptime
         try CoreAudioError.check(
             AudioDeviceStart(device, callback), "Starting the aggregate device"

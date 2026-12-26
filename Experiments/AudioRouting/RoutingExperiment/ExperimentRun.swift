@@ -44,12 +44,10 @@ final class ExperimentRun {
             throw OutputPolicyError.targetNotFound(uid: approved.uid)
         }
         log("target: \(approved.name) [\(approved.uid)]")
-        if let reason = deadline.stopRequest {
-            log("exit reason: \(reason) before starting")
-            return false
-        }
 
-        let session = try AudioSession(target: target)
+        let session = try AudioSession(target: target) {
+            try deadline.stopRequest ?? changedDefaultOutput(since: before)
+        }
         let limit = SessionDirector.longestDuration(
             program: options.program, seconds: options.seconds
         )
@@ -59,15 +57,14 @@ final class ExperimentRun {
             while true { Thread.sleep(forTimeInterval: 1) }
         }
 
-        let processorStart = processorSeconds()
         var observation = observe(session, target: target.id, before: before, deadline: deadline)
-        let processor = processorSeconds() - processorStart
         deadline.reset(to: Self.releaseLimit)
         let failures = session.release()
         failures.forEach { log("cleanup failed: \($0)") }
 
         let outcome = report(
-            session, processor: processor, highestInput: observation.highestInput
+            session, processorShare: observation.processorShare,
+            highestInput: observation.highestInput
         )
         if observation.isComplete, outcome != .signalCaptured {
             observation.isComplete = false
@@ -84,6 +81,8 @@ final class ExperimentRun {
         var reason: String
         var isComplete: Bool
         var highestInput: Float = 0
+        /// Processor time divided by observed time.
+        var processorShare = 0.0
     }
 
     private func observe(
@@ -96,6 +95,8 @@ final class ExperimentRun {
             return Observation(reason: "the session has no callback", isComplete: false)
         }
         let start = ProcessInfo.processInfo.systemUptime
+        let processorStart = processorSeconds()
+        var previousTime = start
         var highestInput: Float = 0
         var instruction = ""
         var previous = SRCoreReadStats(core)
@@ -112,29 +113,44 @@ final class ExperimentRun {
             highestInput = max(highestInput, peaks.input)
             log("peaks: input \(peaks.input), output \(peaks.output), "
                 + "marker \(peaks.markerInInput)")
-            let time = ProcessInfo.processInfo.systemUptime - start
+            let now = ProcessInfo.processInfo.systemUptime
+            let expectedFrames = (now - previousTime) * session.sampleRate
+            previousTime = now
             let levels = SessionDirector.Levels(
                 input: peaks.input, output: peaks.output, markerInInput: peaks.markerInInput,
-                isContinuous: isContinuous(from: previous, to: stats)
+                isContinuous: isContinuous(
+                    from: previous, to: stats, expectedFrames: expectedFrames
+                )
             )
             previous = stats
             let ending = deadline.stopRequest.map { (reason: $0, isComplete: false) }
-                ?? interruption(
-                    core: core, target: target, sampleRate: session.sampleRate, before: before
+                ?? interruption(session, core: core, target: target, before: before)
+                ?? apply(
+                    // Read the time here, so a slow check does not shorten the next phase.
+                    director.update(
+                        time: ProcessInfo.processInfo.systemUptime - start, levels: levels
+                    ),
+                    to: core
                 )
-                ?? apply(director.update(time: time, levels: levels), to: core)
             if let ending {
                 SRCoreSetMode(core, .silent, 0)
                 return Observation(
                     reason: ending.reason, isComplete: ending.isComplete,
-                    highestInput: highestInput
+                    highestInput: highestInput,
+                    processorShare: (processorSeconds() - processorStart)
+                        / (ProcessInfo.processInfo.systemUptime - start)
                 )
             }
         }
     }
 
-    private func isContinuous(from earlier: SRStats, to later: SRStats) -> Bool {
-        later.frames > earlier.frames
+    private func isContinuous(
+        from earlier: SRStats,
+        to later: SRStats,
+        expectedFrames: Double
+    ) -> Bool {
+        // Half allows for callbacks that fall just outside the interval.
+        Double(later.frames - earlier.frames) > expectedFrames / 2
             && later.inputDiscontinuities == earlier.inputDiscontinuities
             && later.outputDiscontinuities == earlier.outputDiscontinuities
             && later.nonFiniteSamples == earlier.nonFiniteSamples
@@ -142,9 +158,9 @@ final class ExperimentRun {
 
     /// Conditions that end a run early. They are read, not observed, so nothing needs removal.
     private func interruption(
+        _ session: AudioSession,
         core: OpaquePointer,
         target: AudioObjectID,
-        sampleRate: Double,
         before: AudioState
     ) -> (reason: String, isComplete: Bool)? {
         if SRCoreStopRequested(core) { return ("layout fault in the callback", false) }
@@ -154,15 +170,20 @@ final class ExperimentRun {
             let rate = try AudioProperty(
                 target, kAudioDevicePropertyNominalSampleRate
             ).value(Float64(0))
-            guard rate == sampleRate else { return ("the sample rate changed to \(rate) Hz", false) }
-            let defaultOutput = try AudioSystem.defaultOutputUID()
-            guard defaultOutput == before.settings["default output"] else {
-                return ("the default output changed to \(defaultOutput)", false)
+            guard rate == session.sampleRate else { return ("the sample rate changed to \(rate) Hz", false) }
+            guard try session.hasApprovedLayout() else {
+                return ("the stream layout changed", false)
             }
-            return nil
+            return try changedDefaultOutput(since: before).map { (reason: $0, isComplete: false) }
         } catch {
             return ("the output could not be read: \(error)", false)
         }
+    }
+
+    private func changedDefaultOutput(since before: AudioState) throws -> String? {
+        let current = try AudioSystem.defaultOutputUID()
+        return current == before.settings["default output"]
+            ? nil : "the default output changed to \(current)"
     }
 
     private func apply(
@@ -193,7 +214,7 @@ final class ExperimentRun {
     /// Call after releasing the session, when the counters no longer change.
     private func report(
         _ session: AudioSession,
-        processor: Double,
+        processorShare: Double,
         highestInput: Float
     ) -> RunMeasurements.Outcome {
         guard let core = session.core, let stopTime = session.stopTime else {
@@ -221,7 +242,7 @@ final class ExperimentRun {
               seconds in callback: average \(text(run.averageProcessing)), \
             maximum \(run.processingMaximum)
               highest input: \(highestInput)
-              process CPU: \(100 * processor / elapsed)% of one core
+              process CPU: \(100 * processorShare)% of one core
               discontinuities: input \(stats.inputDiscontinuities), \
             output \(stats.outputDiscontinuities)
               overloads: \(stats.overloads), layout faults: \(stats.layoutFaults), \

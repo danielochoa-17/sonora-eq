@@ -125,6 +125,14 @@ final class RealtimeCoreTests: XCTestCase {
         XCTAssertEqual(stats.frames, 9)
     }
 
+    func testMissingTimestampsCountAsGaps() throws {
+        let harness = try Harness(Self.interleaved)
+        _ = harness.process(input: [.init(2, stereo)], inputTime: nil)
+        let stats = SRCoreReadStats(harness.core)
+        XCTAssertEqual(stats.inputDiscontinuities, 1)
+        XCTAssertEqual(stats.outputDiscontinuities, 0)
+    }
+
     func testMarkerIsPlayedAloneAndDetectedOnlyWhenCaptured() throws {
         let emitter = try Harness(Self.interleaved)
         SRCoreSetMode(emitter.core, .marker, 0)
@@ -214,7 +222,7 @@ private final class Harness {
         input: [Buffer],
         outputChannels: [Int] = [2],
         frames: Int? = nil,
-        inputTime: Double = 0,
+        inputTime: Double? = 0,
         outputTime: Double = 0
     ) -> [[Float]] {
         let frameCount = frames ?? input.last.map { $0.samples.count / $0.channels } ?? 0
@@ -240,8 +248,9 @@ private final class Harness {
         }
     }
 
-    private static func stamp(_ sampleTime: Double) -> AudioTimeStamp {
+    private static func stamp(_ sampleTime: Double?) -> AudioTimeStamp {
         var stamp = AudioTimeStamp()
+        guard let sampleTime else { return stamp }
         stamp.mSampleTime = sampleTime
         stamp.mFlags = .sampleTimeValid
         return stamp

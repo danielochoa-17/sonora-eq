@@ -151,7 +151,7 @@ static bool viewChannel(const AudioBufferList *list, SRChannel channel, ChannelV
     }
     view->samples = (float *)buffer->mData + channel.channel;
     view->stride = buffer->mNumberChannels;
-    view->frames = buffer->mDataByteSize / (uint32_t)(sizeof(float) * buffer->mNumberChannels);
+    view->frames = (uint32_t)(buffer->mDataByteSize / (sizeof(float) * buffer->mNumberChannels));
     return true;
 }
 
@@ -166,6 +166,8 @@ static void silence(AudioBufferList *list) {
 static void track(Timeline *timeline, const AudioTimeStamp *time, uint32_t frames,
                   _Atomic uint64_t *gaps) {
     if (!(time->mFlags & kAudioTimeStampSampleTimeValid)) {
+        // Without a timestamp, continuity cannot be shown.
+        add(gaps, 1);
         timeline->known = false;
         return;
     }
