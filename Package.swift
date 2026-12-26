@@ -1,0 +1,27 @@
+// swift-tools-version: 6.0
+import PackageDescription
+
+let package = Package(
+    name: "SonoraEQ",
+    platforms: [.macOS("14.2")],
+    products: [
+        .library(name: "SharedModels", targets: ["SharedModels"]),
+        .library(name: "SonoraDSP", targets: ["SonoraDSP"]),
+        .library(name: "PresetManager", targets: ["PresetManager"]),
+    ],
+    targets: [
+        .target(name: "SharedModels", path: "Packages/SharedModels"),
+        .target(name: "SonoraDSP", path: "Packages/SonoraDSP"),
+        .target(
+            name: "PresetManager",
+            dependencies: ["SharedModels"],
+            path: "Packages/PresetManager"
+        ),
+        .testTarget(name: "SharedModelsTests", dependencies: ["SharedModels"]),
+        .testTarget(name: "SonoraDSPTests", dependencies: ["SonoraDSP"]),
+        .testTarget(
+            name: "PresetManagerTests",
+            dependencies: ["PresetManager", "SharedModels"]
+        ),
+    ]
+)
