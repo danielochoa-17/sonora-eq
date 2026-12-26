@@ -12,6 +12,15 @@ enum AudioSessionError: Error {
     case cancelled(String)
 }
 
+/// Identity and format of one stream, to detect a replacement with the same layout.
+private struct StreamDescription: Equatable {
+    let id: AudioObjectID
+    let sampleRate: Double
+    let flags: AudioFormatFlags
+    let channels: UInt32
+    let bytesPerFrame: UInt32
+}
+
 /// A running tap, private aggregate device and callback.
 @MainActor
 final class AudioSession {
@@ -25,7 +34,14 @@ final class AudioSession {
     private(set) var stopTime: Double?
     private(set) var sampleRate = 0.0
     private var cleanup = CleanupStack()
-    private var approved: (device: AudioObjectID, target: AudioObjectID, layout: StreamLayout)?
+    private struct Approved {
+        let device: AudioObjectID
+        let target: AudioObjectID
+        let layout: StreamLayout
+        let streams: [StreamDescription]
+    }
+
+    private var approved: Approved?
 
     /// Creates and starts everything. If a step fails, the earlier steps are released.
     ///
@@ -49,8 +65,8 @@ final class AudioSession {
     /// Whether the streams still have the layout and formats that were approved.
     func hasApprovedLayout() throws -> Bool {
         guard let approved else { return false }
-        try verifyFormats(of: approved.device)
-        return try readLayout(of: approved.device, target: approved.target) == approved.layout
+        return try readStreams(of: approved.device) == approved.streams
+            && readLayout(of: approved.device, target: approved.target) == approved.layout
     }
 
     private func start(
@@ -61,10 +77,12 @@ final class AudioSession {
         let tapUID = try AudioProperty(tap, kAudioTapPropertyUID).string()
         let device = try createAggregate(outputUID: target.device.uid, tapUID: tapUID)
         let layout = try waitForStreams(of: device, target: target.id)
-        approved = (device, target.id, layout)
         log("layout: \(layout)")
         let route = try layout.route()
-        try verifyFormats(of: device)
+        approved = Approved(
+            device: device, target: target.id, layout: layout,
+            streams: try readStreams(of: device)
+        )
         try verifyClock(of: device, expected: target.device.uid)
 
         sampleRate = try AudioProperty(
@@ -158,7 +176,9 @@ final class AudioSession {
         ).channelsPerBuffer()
     }
 
-    private func verifyFormats(of device: AudioObjectID) throws {
+    /// - Throws: `AudioSessionError.unsupportedFormat` unless every stream is 32-bit float PCM.
+    private func readStreams(of device: AudioObjectID) throws -> [StreamDescription] {
+        var descriptions: [StreamDescription] = []
         for scope in [kAudioObjectPropertyScopeInput, kAudioObjectPropertyScopeOutput] {
             let streams = try AudioProperty(
                 device, kAudioDevicePropertyStreams, scope: scope
@@ -171,8 +191,13 @@ final class AudioSession {
                       format.mBitsPerChannel == 32 else {
                     throw AudioSessionError.unsupportedFormat("\(format)")
                 }
+                descriptions.append(StreamDescription(
+                    id: stream, sampleRate: format.mSampleRate, flags: format.mFormatFlags,
+                    channels: format.mChannelsPerFrame, bytesPerFrame: format.mBytesPerFrame
+                ))
             }
         }
+        return descriptions
     }
 
     private func verifyClock(of device: AudioObjectID, expected: String) throws {

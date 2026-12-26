@@ -46,7 +46,8 @@ final class ExperimentRun {
         log("target: \(approved.name) [\(approved.uid)]")
 
         let session = try AudioSession(target: target) {
-            try deadline.stopRequest ?? changedDefaultOutput(since: before)
+            // The signal is read last, because reading the output can block.
+            try changedDefaultOutput(since: before) ?? deadline.stopRequest
         }
         let limit = SessionDirector.longestDuration(
             program: options.program, seconds: options.seconds
@@ -108,6 +109,9 @@ final class ExperimentRun {
             }
             Thread.sleep(forTimeInterval: Self.tick)
 
+            // These reads can block, so they come before the levels that drive the next decision.
+            let early = interruption(session, core: core, target: target, before: before)
+                ?? deadline.stopRequest.map { (reason: $0, isComplete: false) }
             let stats = SRCoreReadStats(core)
             let peaks = SRCoreTakePeaks(core)
             highestInput = max(highestInput, peaks.input)
@@ -123,15 +127,8 @@ final class ExperimentRun {
                 )
             )
             previous = stats
-            let ending = deadline.stopRequest.map { (reason: $0, isComplete: false) }
-                ?? interruption(session, core: core, target: target, before: before)
-                ?? apply(
-                    // Read the time here, so a slow check does not shorten the next phase.
-                    director.update(
-                        time: ProcessInfo.processInfo.systemUptime - start, levels: levels
-                    ),
-                    to: core
-                )
+            let ending = early
+                ?? apply(director.update(time: now - start, levels: levels), to: core)
             if let ending {
                 SRCoreSetMode(core, .silent, 0)
                 return Observation(

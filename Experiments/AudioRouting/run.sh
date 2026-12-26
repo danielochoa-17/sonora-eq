@@ -78,7 +78,8 @@ is_active() {
 }
 while is_active; do
     if ! $has_limit; then
-        value="$(sed -n 's/^limit: \([0-9]\{1,3\}\)$/\1/p' "$output" | head -n 1)"
+        # An unreadable log must not end supervision. The default limit still applies.
+        value="$(sed -n 's/^limit: \([0-9]\{1,3\}\)$/\1/p' "$output" 2>/dev/null | head -n 1 || true)"
         if [[ -n "$value" ]]; then
             has_limit=true
             value=$((10#$value))
