@@ -83,7 +83,7 @@ final class AudioSession {
             device: device, target: target.id, layout: layout,
             streams: try readStreams(of: device)
         )
-        try verifyClock(of: device, expected: target.device.uid)
+        try verifyClock(of: device, expected: target.device.uid, tapUID: tapUID)
 
         sampleRate = try AudioProperty(
             device, kAudioDevicePropertyNominalSampleRate
@@ -200,18 +200,26 @@ final class AudioSession {
         return descriptions
     }
 
-    private func verifyClock(of device: AudioObjectID, expected: String) throws {
+    /// Confirms that the device accepted the clock settings, not that they work.
+    private func verifyClock(
+        of device: AudioObjectID,
+        expected: String,
+        tapUID: String
+    ) throws {
         let actual = try AudioProperty(
             device, kAudioAggregateDevicePropertyMainSubDevice
         ).string()
         guard actual == expected else {
             throw AudioSessionError.clockNotApplied(expected: expected, actual: actual)
         }
-        let taps = try AudioProperty(device, kAudioAggregateDevicePropertySubTapList).objects()
-        let isCompensated = try taps.allSatisfy { tap in
-            try AudioProperty(tap, kAudioSubTapPropertyDriftCompensation).value(UInt32(0)) != 0
-        }
-        guard !taps.isEmpty, isCompensated else {
+        // The sub-tap objects of a private device cannot be read, so use its composition.
+        let composition = try AudioProperty(
+            device, kAudioAggregateDevicePropertyComposition
+        ).dictionary()
+        let taps = composition[kAudioAggregateDeviceTapListKey] as? [[String: Any]] ?? []
+        guard taps.count == 1,
+              taps[0][kAudioSubTapUIDKey] as? String == tapUID,
+              let drift = taps[0][kAudioSubTapDriftCompensationKey] as? Int, drift != 0 else {
             throw AudioSessionError.driftCompensationNotApplied
         }
     }

@@ -54,16 +54,25 @@ struct AudioProperty {
     }
 
     func string() throws -> String {
+        try object(as: CFString.self) as String
+    }
+
+    func dictionary() throws -> [String: Any] {
+        try object(as: CFDictionary.self) as? [String: Any] ?? [:]
+    }
+
+    /// Reads a Core Foundation object, which the caller owns.
+    private func object<Object: AnyObject>(as type: Object.Type) throws -> Object {
         var address = address
-        var value: Unmanaged<CFString>?
-        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        var value: Unmanaged<Object>?
+        var size = UInt32(MemoryLayout<Unmanaged<Object>?>.size)
         try CoreAudioError.check(
             AudioObjectGetPropertyData(object, &address, 0, nil, &size, &value), operation
         )
         guard let value else {
             throw CoreAudioError(operation: operation, status: kAudioHardwareUnspecifiedError)
         }
-        return value.takeRetainedValue() as String
+        return value.takeRetainedValue()
     }
 
     func objects() throws -> [AudioObjectID] {
