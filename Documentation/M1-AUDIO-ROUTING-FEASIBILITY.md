@@ -18,7 +18,7 @@ The tap excludes Sonora and mutes the original audio while it is read. See
 
 | Item | Value |
 | --- | --- |
-| Date | 2026-12-26 |
+| Dates | 2026-12-26 and 2026-12-27 |
 | Mac | Apple M3, 8 cores |
 | System | macOS 27.2.1, SDK 27.0 |
 | Output | Built-in speakers, 48 kHz, stereo, 512-frame buffer |
@@ -40,7 +40,9 @@ The tap excludes Sonora and mutes the original audio while it is read. See
 | E5 Permission denied | `e7c623f` | The run started without an error. All 50 readings were 0, and it reported "no sound was captured" | Music was silent during the run and then returned | Failure is visible, but playback is muted |
 | E5 Bare executable | `e7c623f` | Same as above, with 49 readings | No permission prompt was seen | No capture |
 | E6 Ten minutes | `2cfd0b0` | See below | Nothing unusual in the part that was heard. Not listened to in full | Measurements passed |
-| E7 Device changes | | | | Not run |
+| E7 Sample rate | `d1d0ff5` | Wired headphones changed from 48 to 44.1 kHz. The run stopped and named the change | Music returned | Passed |
+| E7 Default output | `d1d0ff5` | Changed from headphones to speakers. The run stopped and named the change | Not reported yet | Measurements passed |
+| E7 Disconnection | `d1d0ff5` | Headphones unplugged. The run stopped because the device could no longer be read | Not reported yet | Measurements passed |
 | E8 Other outputs | | | | Not run |
 | E9 Sleep and wake | | | | Not run |
 | E10 eqMac open | | | | Not run |
@@ -55,6 +57,10 @@ Notes:
   aggregate device, which was still disappearing. Commit `2cfd0b0` fixes this.
 - **E2 forced kill:** nothing outside the killed process can confirm that its private tap and
   aggregate device were destroyed. The evidence is that playback returned and a new run worked.
+- **E7:** all three runs were silent. Sonora stops when the device changes. It does not follow
+  the new device or restart, which the product will need. A first sample-rate attempt was
+  abandoned and showed that closing the terminal left the experiment running without its
+  launcher. Commit `d1d0ff5` fixes this, checked with a stand-in program.
 - **E3:** the run reported failure because the owner raised the volume during it. The
   self-capture check itself passed, and passed again in E4 and E6. An earlier attempt was
   inconclusive because the music was paused.
@@ -91,8 +97,8 @@ experiment must run from its app bundle.
 ## Not verified
 
 - macOS 14.2, the current deployment target, or any version other than 27.2.1.
-- Headphones, Bluetooth, HDMI and external interfaces. Outputs with their own inputs are refused.
-- Sample-rate changes, disconnection, a change of default output, and sleep.
+- Playback through headphones, and any use of Bluetooth, HDMI and external interfaces. Outputs with their own inputs are refused.
+- Sleep and wake.
 - Coexistence with eqMac or another equalizer.
 - Protected content, calls, and sound that other applications send to a different output.
 - Distribution with a Developer ID signature and notarization.
