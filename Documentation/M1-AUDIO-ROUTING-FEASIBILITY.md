@@ -41,10 +41,11 @@ The tap excludes Sonora and mutes the original audio while it is read. See
 | E5 Bare executable | `e7c623f` | Same as above, with 49 readings | No permission prompt was seen | No capture |
 | E6 Ten minutes | `2cfd0b0` | See below | Nothing unusual in the part that was heard. Not listened to in full | Measurements passed |
 | E7 Sample rate | `d1d0ff5` | Wired headphones changed from 48 to 44.1 kHz. The run stopped and named the change | Music returned | Passed |
-| E7 Default output | `d1d0ff5` | Changed from headphones to speakers. The run stopped and named the change | Not reported yet | Measurements passed |
-| E7 Disconnection | `d1d0ff5` | Headphones unplugged. The run stopped because the device could no longer be read | Not reported yet | Measurements passed |
-| E8 Other outputs | | | | Not run |
-| E9 Sleep and wake | | | | Not run |
+| E7 Default output | `d1d0ff5` | Changed from headphones to speakers. The run stopped and named the change | Music returned | Passed |
+| E7 Disconnection | `d1d0ff5` | Headphones unplugged. The run stopped because the device could no longer be read | Music returned | Passed |
+| E8 Wired headphones | `0b181bc` | Self-capture check passed. Output to input ratio 1.0, 0.1, 0 and 1.0. No discontinuities in 32.9 s | "It sounded good" | Passed |
+| E8 Bluetooth, HDMI, USB | | | | Not run |
+| E9 Sleep and wake | `0b181bc` | Callbacks stopped during 61 s of sleep and resumed after waking. Signal was captured again | Not reported yet | Passed for short sleep, see note |
 | E10 eqMac open | | | | Not run |
 
 Notes:
@@ -61,6 +62,10 @@ Notes:
   the new device or restart, which the product will need. A first sample-rate attempt was
   abandoned and showed that closing the terminal left the experiment running without its
   launcher. Commit `d1d0ff5` fixes this, checked with a stand-in program.
+- **E9:** the Mac was on power and macOS logged its light "DarkWake" state, not deep sleep. The
+  one discontinuity and one overload match the pause. Signal was captured for about 2 s after
+  the player resumed. A first attempt was inconclusive because sleep had paused the music, yet
+  the experiment reported "passed": it only checks that signal arrived at some point.
 - **E3:** the run reported failure because the owner raised the volume during it. The
   self-capture check itself passed, and passed again in E4 and E6. An earlier attempt was
   inconclusive because the music was paused.
@@ -97,8 +102,8 @@ experiment must run from its app bundle.
 ## Not verified
 
 - macOS 14.2, the current deployment target, or any version other than 27.2.1.
-- Playback through headphones, and any use of Bluetooth, HDMI and external interfaces. Outputs with their own inputs are refused.
-- Sleep and wake.
+- Bluetooth, HDMI and external interfaces. Outputs with their own inputs are refused.
+- Deep sleep, long sleep, and playback through Sonora while the Mac sleeps.
 - Coexistence with eqMac or another equalizer.
 - Protected content, calls, and sound that other applications send to a different output.
 - Distribution with a Developer ID signature and notarization.
