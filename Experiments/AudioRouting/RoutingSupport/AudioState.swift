@@ -15,26 +15,24 @@ public struct AudioState: Equatable, Sendable {
         }
     }
 
-    /// Reads the state until it matches an earlier one or the attempts run out.
+    /// Reads the state until it matches an earlier one or `retry` returns false.
     ///
     /// A device that is being removed can fail while it is read, so errors are retried too.
-    /// - Parameter reportError: Receives every error, including those that a retry resolves.
+    /// - Parameters:
+    ///   - reportError: Receives each error that is followed by a retry.
+    ///   - retry: Waits before the next attempt. Returns whether time is left for it.
     /// - Throws: The last error, if the last attempt could not read the state.
     public static func settledChanges(
         since earlier: AudioState,
-        attempts: Int,
         read: () throws -> AudioState,
         reportError: (any Error) -> Void,
-        pause: () -> Void
+        retry: () -> Bool
     ) throws -> [String] {
-        for _ in 1..<max(attempts, 1) {
-            do {
-                if try read().changes(since: earlier).isEmpty { return [] }
-            } catch {
-                reportError(error)
-            }
-            pause()
+        while true {
+            let comparison = Result { try read().changes(since: earlier) }
+            if case .success(let changes) = comparison, changes.isEmpty { return [] }
+            guard retry() else { return try comparison.get() }
+            if case .failure(let error) = comparison { reportError(error) }
         }
-        return try read().changes(since: earlier)
     }
 }

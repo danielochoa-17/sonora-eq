@@ -216,12 +216,15 @@ final class ExperimentRun {
 
     /// Compares the settings with those before the run. Returns whether they match.
     private func reportChanges(since before: AudioState) throws -> Bool {
+        let limit = Date().addingTimeInterval(Self.settleLimit)
         let changes = try AudioState.settledChanges(
             since: before,
-            attempts: Int(Self.settleLimit / Self.tick),
             read: AudioSystem.state,
             reportError: { log("retrying after: \($0)") },
-            pause: { Thread.sleep(forTimeInterval: Self.tick) }
+            retry: {
+                Thread.sleep(forTimeInterval: Self.tick)
+                return Date() < limit
+            }
         )
         log(changes.isEmpty
             ? "state: unchanged" : "state changed:\n" + changes.joined(separator: "\n"))

@@ -117,7 +117,7 @@ final class SessionSupportTests: XCTestCase {
         let success = try settle(before, [.failure(StepError()), .success(changed), .success(before)])
         XCTAssertEqual(success.changes, [])
         XCTAssertEqual(success.errors, 1)
-        XCTAssertEqual(success.pauses, 2)
+        XCTAssertEqual(success.retries, 2)
 
         let different = try settle(before, [.success(changed), .success(changed), .success(changed)])
         XCTAssertEqual(different.changes, ["rate: 48000 -> 44100"])
@@ -130,16 +130,20 @@ final class SessionSupportTests: XCTestCase {
     private func settle(
         _ before: AudioState,
         _ results: [Result<AudioState, any Error>]
-    ) throws -> (changes: [String], errors: Int, pauses: Int) {
+    ) throws -> (changes: [String], errors: Int, retries: Int) {
         var remaining = results[...]
         var errors = 0
-        var pauses = 0
+        var retries = 0
         let changes = try AudioState.settledChanges(
-            since: before, attempts: results.count,
+            since: before,
             read: { try XCTUnwrap(remaining.popFirst()).get() },
-            reportError: { _ in errors += 1 }, pause: { pauses += 1 }
+            reportError: { _ in errors += 1 },
+            retry: {
+                retries += 1
+                return retries < results.count
+            }
         )
-        return (changes, errors, pauses)
+        return (changes, errors, retries)
     }
 
     func testDriftCompensationNeedsTheExpectedTap() {
