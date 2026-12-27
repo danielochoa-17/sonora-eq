@@ -2,7 +2,7 @@
 
 Sonora EQ aims to be an open-source, native, system-wide equalizer for macOS.
 
-**Status: M1, audio routing feasibility, in review.** There is no app or equalizer yet. The
+**Status: M1, audio routing feasibility, in progress.** There is no app or equalizer yet. The
 repository holds validated equalizer models, DSP parameter math, a preset format and an
 [experiment](Experiments/AudioRouting/README.md) that routes system audio, with tests and CI.
 
@@ -13,7 +13,7 @@ repository holds validated equalizer models, DSP parameter math, a preset format
 3. Send the result to the selected output device.
 4. Offer a polished native macOS interface.
 
-Steps 1 and 3 worked in an experiment on one Mac, with conditions. See the
+Steps 1 and 3 worked in an experiment on one Mac, but are not validated yet. See the
 [feasibility report](Documentation/M1-AUDIO-ROUTING-FEASIBILITY.md).
 
 ## Technology

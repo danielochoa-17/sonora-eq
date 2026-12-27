@@ -62,7 +62,7 @@ If a routine detail is unclear, choose the simplest reversible option and say so
 - Weaken, skip or delete a test to make CI pass.
 - Commit credentials, personal data, machine-specific paths or build artifacts.
 - Create empty modules for planned work.
-- Describe the audio routing design as validated without its conditions. See
+- Describe the audio routing design as validated beyond what its report says. See
   `Documentation/M1-AUDIO-ROUTING-FEASIBILITY.md`.
 - Claim a result you did not observe. Report failures and skipped steps, and separate
   what you verified from what you assume.

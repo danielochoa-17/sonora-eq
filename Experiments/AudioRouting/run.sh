@@ -88,10 +88,11 @@ while is_active; do
     fi
     if (( stop_at > 0 )); then signal_experiment INT; fi
     if (( SECONDS - started > limit || (stop_at > 0 && SECONDS > stop_at) )); then
-        echo "The experiment did not stop in time. Killing it." >&2
+        # Kill first: writing the message fails if the terminal is gone.
         forced=true
         signal_experiment KILL
         kill "$launcher" 2>/dev/null || true
+        echo "The experiment did not stop in time. It was killed." >&2 || true
         break
     fi
     sleep 0.5 || true

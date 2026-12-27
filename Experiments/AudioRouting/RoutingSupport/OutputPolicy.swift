@@ -46,6 +46,8 @@ extension OutputPolicyError: CustomStringConvertible {
 /// Decides whether a run may send audio to a device.
 public struct OutputPolicy: Equatable, Sendable {
     private static let trustedOwnerPrefix = "com.apple."
+    /// Plug-ins whose devices look like hardware but are virtual. Confirmation cannot allow them.
+    private static let virtualDeviceOwners: Set = ["com.bitgapp.eqmac.driver"]
 
     public let targetUID: String
     public let confirmedPhysicalUID: String?
@@ -66,7 +68,8 @@ public struct OutputPolicy: Equatable, Sendable {
         guard let target = devices.first(where: { $0.uid == targetUID }) else {
             throw OutputPolicyError.targetNotFound(uid: targetUID)
         }
-        guard target.kind == .hardware else {
+        let isKnownVirtual = target.owner.map(Self.virtualDeviceOwners.contains) ?? false
+        guard target.kind == .hardware, !isKnownVirtual else {
             throw OutputPolicyError.notPhysical(name: target.name)
         }
         let hasTrustedOwner = target.owner?.hasPrefix(Self.trustedOwnerPrefix) ?? false

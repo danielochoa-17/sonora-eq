@@ -93,6 +93,22 @@ final class OutputPolicyTests: XCTestCase {
         assertRejected("eq", defaultUID: "eq", coexistence: true, expected)
     }
 
+    func testConfirmationCannotApproveEqMac() {
+        let eqMac = OutputDevice(
+            uid: "eqmac", name: "eqMac", kind: .hardware, owner: "com.bitgapp.eqmac.driver"
+        )
+        for coexistence in [false, true] {
+            let policy = OutputPolicy(
+                targetUID: "eqmac", confirmedPhysicalUID: "eqmac", allowsCoexistence: coexistence
+            )
+            XCTAssertThrowsError(
+                try policy.approvedTarget(among: [eqMac], defaultUID: "eqmac")
+            ) {
+                XCTAssertEqual($0 as? OutputPolicyError, .notPhysical(name: "eqMac"))
+            }
+        }
+    }
+
     func testCoexistenceAllowsAnotherDefaultOutput() throws {
         XCTAssertEqual(
             try approve("speakers", defaultUID: "eq", coexistence: true), speakers

@@ -1,3 +1,4 @@
+import CoreAudio
 import RealtimeCore
 import RoutingSupport
 import XCTest
@@ -108,6 +109,53 @@ final class SessionSupportTests: XCTestCase {
             "new: absent -> 2", "old: 1 -> absent", "volume: 0.5 -> 0.6",
         ])
         XCTAssertTrue(before.changes(since: before).isEmpty)
+    }
+
+    func testSettledStateRetriesErrorsAndReportsThem() throws {
+        let before = AudioState(settings: ["rate": "48000"])
+        let changed = AudioState(settings: ["rate": "44100"])
+        let success = try settle(before, [.failure(StepError()), .success(changed), .success(before)])
+        XCTAssertEqual(success.changes, [])
+        XCTAssertEqual(success.errors, 1)
+        XCTAssertEqual(success.pauses, 2)
+
+        let different = try settle(before, [.success(changed), .success(changed), .success(changed)])
+        XCTAssertEqual(different.changes, ["rate: 48000 -> 44100"])
+
+        let failures = [Result<AudioState, any Error>](repeating: .failure(StepError()), count: 3)
+        XCTAssertThrowsError(try settle(before, failures)) { XCTAssertTrue($0 is StepError) }
+    }
+
+    /// Reads one scripted result for each attempt.
+    private func settle(
+        _ before: AudioState,
+        _ results: [Result<AudioState, any Error>]
+    ) throws -> (changes: [String], errors: Int, pauses: Int) {
+        var remaining = results[...]
+        var errors = 0
+        var pauses = 0
+        let changes = try AudioState.settledChanges(
+            since: before, attempts: results.count,
+            read: { try XCTUnwrap(remaining.popFirst()).get() },
+            reportError: { _ in errors += 1 }, pause: { pauses += 1 }
+        )
+        return (changes, errors, pauses)
+    }
+
+    func testDriftCompensationNeedsTheExpectedTap() {
+        func composition(_ taps: [(uid: String, drift: Int)]) -> [String: Any] {
+            [kAudioAggregateDeviceTapListKey: taps.map {
+                [kAudioSubTapUIDKey: $0.uid, kAudioSubTapDriftCompensationKey: $0.drift] as [String: Any]
+            }]
+        }
+        func isAccepted(_ taps: [(uid: String, drift: Int)]) -> Bool {
+            AggregateComposition.compensatesDrift(composition(taps), tapUID: "tap")
+        }
+        XCTAssertTrue(isAccepted([("tap", 1)]))
+        XCTAssertFalse(isAccepted([("tap", 0)]))
+        XCTAssertFalse(isAccepted([("other", 1)]))
+        XCTAssertFalse(isAccepted([("tap", 1), ("other", 1)]))
+        XCTAssertFalse(AggregateComposition.compensatesDrift([:], tapUID: "tap"))
     }
 
     func testLayoutMapsStereoToFirstOutputPair() throws {

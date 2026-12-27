@@ -13,8 +13,10 @@ without installing anything. The evidence is in the
 
 1. **Use a private process tap and the physical output in one private aggregate device.** The
    output sets the clock. The tap excludes Sonora and mutes the original only while it is read.
-2. **Play only on an identified physical device.** The plug-in that provides a device tells whether
-   it is virtual. Its transport type and creator do not: eqMac's device passes both checks.
+2. **Play only on an output that is accepted as physical.** Devices from Apple plug-ins are
+   accepted unless they report a virtual or aggregate transport. Known virtual plug-ins are always
+   refused. Any other owner needs confirmation. Transport type and creator are not enough: eqMac's
+   device passes both checks. No property proves that a device is physical.
 3. **Never play captured audio after an unexpected change.** A new stream layout, format, rate or
    output means silence first and then a new start.
 4. **Write the audio callback in C, or another language without hidden allocation or locks.**
@@ -23,8 +25,10 @@ without installing anything. The evidence is in the
 
 ## Conditions
 
+- The missing listening evidence in the report must be completed before this is accepted.
 - Missing permission must be detected before the original audio is muted.
 - Support for macOS 14.2, Bluetooth, HDMI and external interfaces needs its own evidence.
+- Permission and routing must be tested with a real signing identity and distribution format.
 
 ## Consequences
 

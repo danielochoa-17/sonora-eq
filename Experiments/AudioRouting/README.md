@@ -54,5 +54,8 @@ be mistaken for the captured audio.
 - To remove the permission, open System Settings, Privacy & Security, and find the section for
   system audio recording.
 
+`test-launcher.py` checks the launcher with a stand-in program and no audio. CI does not run it,
+because it depends on timing.
+
 Logs are written to `.build/routing-experiment/`, which Git ignores. They contain device names
 and UIDs, so review them before sharing.

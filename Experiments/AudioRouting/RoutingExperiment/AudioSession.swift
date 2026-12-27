@@ -216,10 +216,7 @@ final class AudioSession {
         let composition = try AudioProperty(
             device, kAudioAggregateDevicePropertyComposition
         ).dictionary()
-        let taps = composition[kAudioAggregateDeviceTapListKey] as? [[String: Any]] ?? []
-        guard taps.count == 1,
-              taps[0][kAudioSubTapUIDKey] as? String == tapUID,
-              let drift = taps[0][kAudioSubTapDriftCompensationKey] as? Int, drift != 0 else {
+        guard AggregateComposition.compensatesDrift(composition, tapUID: tapUID) else {
             throw AudioSessionError.driftCompensationNotApplied
         }
     }

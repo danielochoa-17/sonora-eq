@@ -45,9 +45,16 @@ final class ExperimentRun {
         }
         log("target: \(approved.name) [\(approved.uid)]")
 
-        let session = try AudioSession(target: target) {
-            // The signal is read last, because reading the output can block.
-            try changedDefaultOutput(since: before) ?? deadline.stopRequest
+        let session: AudioSession
+        do {
+            session = try AudioSession(target: target) {
+                // The signal is read last, because reading the output can block.
+                try changedDefaultOutput(since: before) ?? deadline.stopRequest
+            }
+        } catch {
+            log("startup failed: \(error)")
+            _ = try reportChanges(since: before)
+            return false
         }
         let limit = SessionDirector.longestDuration(
             program: options.program, seconds: options.seconds
@@ -71,11 +78,13 @@ final class ExperimentRun {
             observation.isComplete = false
             observation.reason = "inconclusive: no sound was captured"
         }
+        if observation.isComplete, session.core.map(SRCoreStopRequested) ?? true {
+            observation.isComplete = false
+            observation.reason = "layout fault in the callback"
+        }
         log("exit reason: \(observation.reason)")
-        let changes = try settledChanges(since: before)
-        log(changes.isEmpty
-            ? "state: unchanged" : "state changed:\n" + changes.joined(separator: "\n"))
-        return observation.isComplete && failures.isEmpty && changes.isEmpty
+        let isUnchanged = try reportChanges(since: before)
+        return observation.isComplete && failures.isEmpty && isUnchanged
     }
 
     private struct Observation {
@@ -129,11 +138,11 @@ final class ExperimentRun {
             previous = stats
             let ending = early
                 ?? apply(director.update(time: now - start, levels: levels), to: core)
-            // Logged after the decision, because writing can block.
+            // Writing can block, so silence and decisions come before the log.
+            if ending != nil { SRCoreSetMode(core, .silent, 0) }
             log("peaks: input \(peaks.input), output \(peaks.output), "
                 + "marker \(peaks.markerInInput)")
             if let ending {
-                SRCoreSetMode(core, .silent, 0)
                 return Observation(
                     reason: ending.reason, isComplete: ending.isComplete,
                     highestInput: highestInput,
@@ -205,15 +214,18 @@ final class ExperimentRun {
         return nil
     }
 
-    /// Compares repeatedly, because the aggregate device can vanish while it is being read.
-    private func settledChanges(since before: AudioState) throws -> [String] {
-        let limit = Date().addingTimeInterval(Self.settleLimit)
-        while true {
-            let comparison = Result { try AudioSystem.state().changes(since: before) }
-            if case .success(let changes) = comparison, changes.isEmpty { return [] }
-            guard Date() < limit else { return try comparison.get() }
-            Thread.sleep(forTimeInterval: Self.tick)
-        }
+    /// Compares the settings with those before the run. Returns whether they match.
+    private func reportChanges(since before: AudioState) throws -> Bool {
+        let changes = try AudioState.settledChanges(
+            since: before,
+            attempts: Int(Self.settleLimit / Self.tick),
+            read: AudioSystem.state,
+            reportError: { log("retrying after: \($0)") },
+            pause: { Thread.sleep(forTimeInterval: Self.tick) }
+        )
+        log(changes.isEmpty
+            ? "state: unchanged" : "state changed:\n" + changes.joined(separator: "\n"))
+        return changes.isEmpty
     }
 
     /// Call after releasing the session, when the counters no longer change.
@@ -242,6 +254,7 @@ final class ExperimentRun {
               outcome: \(run.outcome)
               seconds: \(elapsed)
               callbacks: \(run.callbacks), per second: \(text(run.callbacksPerSecond))
+              sample rate: \(session.sampleRate) Hz
               frames: \(run.frames), per callback: \
             \(stats.minFramesPerCallback) to \(stats.maxFramesPerCallback)
               seconds in callback: average \(text(run.averageProcessing)), \
