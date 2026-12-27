@@ -37,8 +37,9 @@ The tap excludes Sonora and mutes the original audio while it is read. See
 | E2 Forced kill | `fa53fa2` | Process gone 0.1 s after SIGKILL, and a new run then worked | Music returned | Passed |
 | E3 Self-capture | `2cfd0b0` | Marker sent at 0.03, captured level 0 during it and for 1 s after | Marker was audible | Passed, see note |
 | E4 Playback | `2cfd0b0` | Output to input ratio 1.0, 0.1, 0 and 1.0, as requested | "It sounded good" | Passed |
-| E5 Permission denied | | | | Not run |
-| E6 Ten minutes | `2cfd0b0` | See below | Not listened to in full | Measurements passed |
+| E5 Permission denied | `e7c623f` | The run started without an error. All 50 readings were 0, and it reported "no sound was captured" | Music was silent during the run and then returned | Failure is visible, but playback is muted |
+| E5 Bare executable | `e7c623f` | Same as above, with 49 readings | No permission prompt was seen | No capture |
+| E6 Ten minutes | `2cfd0b0` | See below | Nothing unusual in the part that was heard. Not listened to in full | Measurements passed |
 | E7 Device changes | | | | Not run |
 | E8 Other outputs | | | | Not run |
 | E9 Sleep and wake | | | | Not run |
@@ -74,8 +75,18 @@ include work that macOS does in its own audio process.
 
 ## Permission
 
-macOS asked for permission to record system audio, and the owner accepted. The behavior after a
-denial has not been tested.
+macOS asked for permission to record system audio on the first run, and the owner accepted. For
+E5 the owner turned the permission off in System Settings.
+
+**Without permission, macOS reports no error and delivers silence, but still mutes the original
+audio.** A user who denies permission would lose all sound while Sonora runs. The product must
+therefore detect missing permission before it mutes anything. One option is to start with a tap
+that does not mute, and mute only after signal arrives. That option has not been tested, and
+silence alone cannot tell a missing permission from nothing playing.
+
+The bare executable, started from a terminal, also received silence. The reason is not known.
+The likely one is that macOS assigned the request to the terminal application. For now, the
+experiment must run from its app bundle.
 
 ## Not verified
 
