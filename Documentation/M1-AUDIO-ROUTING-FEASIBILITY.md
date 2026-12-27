@@ -45,8 +45,9 @@ The tap excludes Sonora and mutes the original audio while it is read. See
 | E7 Disconnection | `d1d0ff5` | Headphones unplugged. The run stopped because the device could no longer be read | Music returned | Passed |
 | E8 Wired headphones | `0b181bc` | Self-capture check passed. Output to input ratio 1.0, 0.1, 0 and 1.0. No discontinuities in 32.9 s | "It sounded good" | Passed |
 | E8 Bluetooth, HDMI, USB | | | | Not run |
-| E9 Sleep and wake | `0b181bc` | Callbacks stopped during 61 s of sleep and resumed after waking. Signal was captured again | Not reported yet | Passed for short sleep, see note |
-| E10 eqMac open | | | | Not run |
+| E9 Sleep and wake | `0b181bc` | Callbacks stopped during 61 s of sleep and resumed after waking. Signal was captured again | The owner had to resume the player | Passed for short sleep, see note |
+| E10 eqMac open, silent | `567f430` | Signal captured in all 50 readings, output 0, settings unchanged | Not reported yet | Measurements passed |
+| E10 eqMac open, playback | `567f430` | Self-capture check passed. Output to input ratio 0.1, 0 and 0.1. No discontinuities in 26.2 s | Not reported yet | Measurements passed |
 
 Notes:
 
@@ -66,6 +67,12 @@ Notes:
   one discontinuity and one overload match the pause. Signal was captured for about 2 s after
   the player resumed. A first attempt was inconclusive because sleep had paused the music, yet
   the experiment reported "passed": it only checks that signal arrived at some point.
+- **E10:** eqMac's device was the default output, and Sonora played on the headphones directly,
+  always 20 dB lower. The first silent reading peaked at 1.09, above full scale, and later ones
+  stayed near 0.74. The cause is unknown. Two copies of the audio may have overlapped briefly.
+- **eqMac was not recognized as virtual.** Its device reports a hardware transport, and its
+  creator property names Core Audio. The experiment would have accepted it as a target. It now
+  uses the plug-in that lists the device, which is `com.bitgapp.eqmac.driver`.
 - **E3:** the run reported failure because the owner raised the volume during it. The
   self-capture check itself passed, and passed again in E4 and E6. An earlier attempt was
   inconclusive because the music was paused.
@@ -104,6 +111,6 @@ experiment must run from its app bundle.
 - macOS 14.2, the current deployment target, or any version other than 27.2.1.
 - Bluetooth, HDMI and external interfaces. Outputs with their own inputs are refused.
 - Deep sleep, long sleep, and playback through Sonora while the Mac sleeps.
-- Coexistence with eqMac or another equalizer.
+- Coexistence with eqMac at full level or for longer runs, and with any other equalizer.
 - Protected content, calls, and sound that other applications send to a different output.
 - Distribution with a Developer ID signature and notarization.

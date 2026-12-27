@@ -7,12 +7,30 @@ enum AudioSystem {
     private static let system = AudioObjectID(kAudioObjectSystemObject)
 
     static func outputs() throws -> [(id: AudioObjectID, device: OutputDevice)] {
-        try AudioProperty(system, kAudioHardwarePropertyDevices).objects().compactMap { id in
+        let owners = try deviceOwners()
+        return try AudioProperty(system, kAudioHardwarePropertyDevices).objects().compactMap { id in
             guard try streamCount(of: id, scope: kAudioObjectPropertyScopeOutput) > 0 else {
                 return nil
             }
-            return (id, try describe(id))
+            return (id, try describe(id, owner: owners[id]))
         }
+    }
+
+    /// Bundle ID of the plug-in that provides each device.
+    ///
+    /// The creator property of a device is not enough. It names Core Audio even for eqMac's.
+    private static func deviceOwners() throws -> [AudioObjectID: String] {
+        var owners: [AudioObjectID: String] = [:]
+        for plugIn in try AudioProperty(system, kAudioHardwarePropertyPlugInList).objects() {
+            // Core Audio's own plug-in has no device list.
+            let devices = AudioProperty(plugIn, kAudioPlugInPropertyDeviceList)
+            guard devices.exists else { continue }
+            let bundleID = try AudioProperty(plugIn, kAudioPlugInPropertyBundleID).string()
+            for device in try devices.objects() {
+                owners[device] = bundleID
+            }
+        }
+        return owners
     }
 
     static func defaultOutputUID() throws -> String {
@@ -97,19 +115,18 @@ enum AudioSystem {
         try AudioProperty(device, kAudioDevicePropertyDeviceUID).string()
     }
 
-    private static func describe(_ id: AudioObjectID) throws -> OutputDevice {
+    private static func describe(_ id: AudioObjectID, owner: String?) throws -> OutputDevice {
         let transport = try AudioProperty(id, kAudioDevicePropertyTransportType).value(UInt32(0))
         let kind: OutputDevice.Kind = switch transport {
         case kAudioDeviceTransportTypeVirtual: .virtual
         case kAudioDeviceTransportTypeAggregate, kAudioDeviceTransportTypeAutoAggregate: .aggregate
         default: .hardware
         }
-        let owner = AudioProperty(id, kAudioObjectPropertyCreator)
         return OutputDevice(
             uid: try uid(of: id),
             name: try AudioProperty(id, kAudioObjectPropertyName).string(),
             kind: kind,
-            owner: owner.exists ? try owner.string() : nil
+            owner: owner
         )
     }
 }
