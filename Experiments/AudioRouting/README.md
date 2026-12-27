@@ -3,8 +3,8 @@
 An experiment for milestone M1. It captures system audio with a private process tap, passes it
 through a callback and sends it to a physical output. It is not part of the product.
 
-**The routing has not been validated yet.** Results belong in
-`Documentation/M1-AUDIO-ROUTING-FEASIBILITY.md`, which will be written after the supervised runs.
+Results, conditions and untested cases are in the
+[feasibility report](../../Documentation/M1-AUDIO-ROUTING-FEASIBILITY.md).
 
 It installs nothing, needs no administrator rights, records no audio and does not change the
 default output.
@@ -25,6 +25,8 @@ $R run --output UID                       # capture for 10 seconds and output si
 $R run --output UID --self-capture        # check that Sonora does not capture itself
 $R run --output UID --playback            # the same check, then play captured audio
 ```
+
+**If you deny permission, sound is still muted during the run.**
 
 macOS asks for permission to record system audio on the first run. The experiment prints what
 to do at each step.

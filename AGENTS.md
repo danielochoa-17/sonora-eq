@@ -1,7 +1,8 @@
 # Instructions for coding agents
 
 Sonora EQ is a Swift package for a future system-wide macOS equalizer. The current
-milestone is M0, project foundation: there is no app and no audio functionality yet.
+milestone is M1, audio routing feasibility: there is no app yet, and the only audio code is an
+experiment.
 
 ## Commands
 
@@ -15,11 +16,12 @@ swift test --filter PresetCodecTests   # one test class
 ## Where things are
 
 - `Packages/<Module>`: sources. `Tests/<Module>Tests`: tests.
+- `Experiments/`: evidence for decisions. Production modules must not depend on it.
 - `Package.swift`: every module and its dependencies.
 - `Documentation/ARCHITECTURE.md`: module responsibilities, dependency direction and
   open questions. Read it before adding a file, module or dependency.
 - `Documentation/ADR/`: decisions already made. Read the relevant one before changing it.
-- `CONTRIBUTING.md`: branch, commit, engineering and code rules. Read the code rules before
+- `CONTRIBUTING.md`: roles, branch, commit, engineering and code rules. Read the code rules before
   writing Swift. They apply to agents too.
 
 ## How to work
@@ -46,8 +48,10 @@ If a routine detail is unclear, choose the simplest reversible option and say so
 
 ## Ask the project owner first
 
-- Starting work from a later milestone: audio capture, Process Taps, aggregate devices,
-  sample processing, routing, equalizer controls or product UI.
+- Starting work from a later milestone: production audio capture or routing, sample
+  processing, equalizer controls or product UI.
+- Running the audio experiment. It mutes the Mac, so the owner must be present.
+- Merging a milestone into `main`.
 - Adding a third-party dependency.
 - Changing the preset file format, the deployment target, CI or the license.
 - Pushing, opening a pull request or rewriting history, unless already authorized.
@@ -58,7 +62,8 @@ If a routine detail is unclear, choose the simplest reversible option and say so
 - Weaken, skip or delete a test to make CI pass.
 - Commit credentials, personal data, machine-specific paths or build artifacts.
 - Create empty modules for planned work.
-- Describe the system-wide audio design as validated. It is not.
+- Describe the audio routing design as validated without its conditions. See
+  `Documentation/M1-AUDIO-ROUTING-FEASIBILITY.md`.
 - Claim a result you did not observe. Report failures and skipped steps, and separate
   what you verified from what you assume.
 

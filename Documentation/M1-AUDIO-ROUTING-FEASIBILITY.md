@@ -1,8 +1,23 @@
 # M1: audio routing feasibility
 
-**Status: in progress. There is no verdict yet.** This file records the evidence collected so
-far. The architecture comparison, risks and recommendation will be added when the remaining
-experiments are done.
+## Summary
+
+- **Architecture verdict: CONDITIONALLY VALIDATED.**
+- **Milestone status: READY FOR REVIEW.** The project owner decides on acceptance.
+
+On one Mac, Sonora captured system audio, muted the original, passed the audio through its own
+callback and played it on the built-in speakers and on wired headphones. It ran for ten minutes
+without a detected interruption, and playback returned after every kind of exit that was tried.
+Nothing was installed.
+
+The verdict depends on these conditions:
+
+1. The product detects missing permission before it mutes audio. Today a denial leaves the user
+   without sound.
+2. The product follows or restarts after an output, sample-rate or sleep change. The experiment
+   only stops, or keeps running after sleep.
+3. macOS 14.2, Bluetooth, HDMI and external interfaces are tested before support is claimed.
+4. Permission and routing are tested again with a real signing identity and distribution format.
 
 ## Question
 
@@ -21,8 +36,8 @@ The tap excludes Sonora and mutes the original audio while it is read. See
 | Dates | 2026-12-26 and 2026-12-27 |
 | Mac | Apple M3, 8 cores |
 | System | macOS 27.2.1, SDK 27.0 |
-| Output | Built-in speakers, 48 kHz, stereo, 512-frame buffer |
-| Other equalizers | eqMac application closed, its driver still installed |
+| Outputs | Built-in speakers and wired headphones, 48 kHz, stereo, 512-frame buffer |
+| Other equalizers | eqMac application closed except in E10. Its driver was always installed |
 | Signing | Local ad-hoc signature |
 
 ## Results
@@ -46,8 +61,8 @@ The tap excludes Sonora and mutes the original audio while it is read. See
 | E8 Wired headphones | `0b181bc` | Self-capture check passed. Output to input ratio 1.0, 0.1, 0 and 1.0. No discontinuities in 32.9 s | "It sounded good" | Passed |
 | E8 Bluetooth, HDMI, USB | | | | Not run |
 | E9 Sleep and wake | `0b181bc` | Callbacks stopped during 61 s of sleep and resumed after waking. Signal was captured again | The owner had to resume the player | Passed for short sleep, see note |
-| E10 eqMac open, silent | `567f430` | Signal captured in all 50 readings, output 0, settings unchanged | Not reported yet | Measurements passed |
-| E10 eqMac open, playback | `567f430` | Self-capture check passed. Output to input ratio 0.1, 0 and 0.1. No discontinuities in 26.2 s | Not reported yet | Measurements passed |
+| E10 eqMac open, silent | `567f430` | Signal captured in all 50 readings, output 0, settings unchanged | Music went completely silent | Passed |
+| E10 eqMac open, playback | `567f430` | Self-capture check passed. Output to input ratio 0.1, 0 and 0.1. No discontinuities in 26.2 s | Clean, and eqMac playback returned normally | Passed |
 
 Notes:
 
@@ -88,8 +103,19 @@ Notes:
 | Time in callback | 0.048 ms on average, 0.080 ms at most, of 10.67 ms available |
 | Processor use of the experiment | 0.96 % of one core |
 
-The callback time is **not** end-to-end latency, which was not measured. Processor use does not
-include work that macOS does in its own audio process.
+The callback time is **not** end-to-end latency. Processor use does not include work that macOS
+does in its own audio process.
+
+### Latency
+
+**End-to-end latency was not measured.** It needs a loopback device or a microphone recording.
+The devices declare the values below, in frames at 48 kHz. Their sum is an estimate of the output
+side only. It leaves out capture and any delay added by the tap.
+
+| Output | Buffer | Safety offset | Device | Stream | Sum |
+| --- | --- | --- | --- | --- | --- |
+| Built-in speakers | 512 | 74 | 70 | 690 | 1,346 frames, 28.0 ms |
+| Wired headphones | 512 | 74 | 72 | 48 | 706 frames, 14.7 ms |
 
 ## Permission
 
@@ -114,3 +140,57 @@ experiment must run from its app bundle.
 - Coexistence with eqMac at full level or for longer runs, and with any other equalizer.
 - Protected content, calls, and sound that other applications send to a different output.
 - Distribution with a Developer ID signature and notarization.
+- Whether drift compensation is needed or works. No drift was observed on built-in outputs.
+
+## Architectures compared
+
+| Option | For | Against | Evidence |
+| --- | --- | --- | --- |
+| **Process tap and output in one private aggregate device** | Installs nothing. One callback reads and writes, so no buffer is needed between two clocks | Needs permission. Must be rebuilt when the output changes. A global tap also takes audio that applications send to other outputs | Tested here |
+| Process tap with separate capture and output devices | The output can change without rebuilding capture | Two callbacks and two clocks need a ring buffer and drift correction in Sonora | Not tested |
+| Virtual audio device (audio server plug-in) | The approach that eqMac uses. Works without tap permission | Installs to `/Library/Audio/Plug-Ins/HAL`, which needs administrator rights and, according to Apple, a restart. Changes the default output | Researched only |
+| Aggregate device without a tap | Can combine physical devices | Does not capture what other applications play | Researched only |
+
+That a global tap also takes audio sent to other outputs is inferred from its definition. It was
+not tested.
+
+## Security, privacy and distribution
+
+- Capture needs `NSAudioCaptureUsageDescription` and the user's permission.
+- The experiment keeps only numbers: levels, counters and device settings. It stores no audio.
+- It ran from a locally signed app bundle. Rebuilding changes that signature. How macOS treats the
+  permission after a rebuild was not studied.
+- An App Store or sandboxed build was not considered.
+
+## Risks
+
+| Risk | Current answer |
+| --- | --- |
+| A denied permission mutes the Mac | Known defect of the design. The product must handle it first |
+| Sonora hangs while the original is muted | Two independent deadlines in the experiment. The product needs its own watchdog |
+| Volume jumps or clicks when the gain changes | Changes were instant here and none was reported. The DSP engine should ramp them |
+| Another equalizer processes the same audio | A short, quiet test with eqMac worked. The order of processing is unknown |
+| A future macOS changes tap behavior | Keep routing behind one module, and repeat these experiments |
+
+## Recommendation
+
+Adopt the private aggregate device with a process tap as the routing design, under the conditions
+in the summary. [ADR-0002](ADR/ADR-0002-audio-routing.md) proposes this decision. Do not install a
+driver unless one of the untested outputs shows that this design cannot work.
+
+## Next validation
+
+1. Start with a tap that does not mute, detect signal, and only then mute.
+2. Repeat E1, E3, E4 and E6 on Bluetooth, HDMI and an external interface.
+3. Repeat the main cases on macOS 14.2 or raise the deployment target.
+4. Measure end-to-end latency with a loopback device.
+5. Test deep sleep, and playback for several hours.
+
+## Sources
+
+- macOS SDK 27.0: `AudioHardwareTapping.h` (process taps, from macOS 14.2), `CATapDescription.h`
+  (mute behavior and exclusion) and `AudioHardware.h` (private aggregates do not persist across
+  launches of their creator, and their destruction is asynchronous).
+- [Capturing system audio with Core Audio taps](https://developer.apple.com/documentation/coreaudio/capturing-system-audio-with-core-audio-taps)
+- [NSAudioCaptureUsageDescription](https://developer.apple.com/documentation/bundleresources/information-property-list/nsaudiocaptureusagedescription)
+- [Creating an Audio Server Driver Plug-in](https://developer.apple.com/documentation/coreaudio/creating-an-audio-server-driver-plug-in)

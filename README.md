@@ -2,9 +2,9 @@
 
 Sonora EQ aims to be an open-source, native, system-wide equalizer for macOS.
 
-**Status: M0, project foundation.** There is no app yet, and nothing here captures,
-processes or plays audio. The repository currently holds validated equalizer models,
-DSP parameter math and a preset format, with tests and CI.
+**Status: M1, audio routing feasibility, in review.** There is no app or equalizer yet. The
+repository holds validated equalizer models, DSP parameter math, a preset format and an
+[experiment](Experiments/AudioRouting/README.md) that routes system audio, with tests and CI.
 
 ## Vision
 
@@ -13,13 +13,13 @@ DSP parameter math and a preset format, with tests and CI.
 3. Send the result to the selected output device.
 4. Offer a polished native macOS interface.
 
-How to do steps 1 and 3 reliably is an open question. See
-[Architecture](Documentation/ARCHITECTURE.md#unvalidated-audio-architecture).
+Steps 1 and 3 worked in an experiment on one Mac, with conditions. See the
+[feasibility report](Documentation/M1-AUDIO-ROUTING-FEASIBILITY.md).
 
 ## Technology
 
 In use: Swift 6, Swift Package Manager, XCTest and GitHub Actions.
-Planned: SwiftUI, Core Audio and Accelerate.
+Core Audio is used only by the experiment. Planned: SwiftUI and Accelerate.
 
 ## Build and test
 
@@ -36,7 +36,8 @@ swift test
 
 - [Architecture](Documentation/ARCHITECTURE.md): modules, dependencies, limitations
 - [ADR-0001](Documentation/ADR/ADR-0001-project-foundation.md): foundation decisions
-- [Contributing](CONTRIBUTING.md): branches, pull requests, standards
+- [ADR-0002](Documentation/ADR/ADR-0002-audio-routing.md): proposed audio routing design
+- [Contributing](CONTRIBUTING.md): roles, branches, pull requests, standards
 - [AGENTS.md](AGENTS.md): rules for coding agents
 
 ## License
