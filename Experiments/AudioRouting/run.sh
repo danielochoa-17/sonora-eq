@@ -58,7 +58,7 @@ limit=800
 grace=15
 stop_at=0
 forced=false
-trap '(( stop_at > 0 )) || stop_at=$((SECONDS + grace)); signal_experiment INT' INT TERM
+trap '(( stop_at > 0 )) || stop_at=$((SECONDS + grace)); signal_experiment INT' INT TERM HUP
 
 if $direct; then
     "$binary" "$@" > "$output" 2>&1 &
