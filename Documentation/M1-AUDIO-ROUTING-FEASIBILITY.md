@@ -3,7 +3,7 @@
 ## Summary
 
 - **Architecture verdict: NOT VALIDATED yet.** The plan requires complete listening evidence for
-  E2, E4 and E6, and some of it is missing. No experiment has shown that the design cannot work.
+  E4 and E6, and some of it is missing. No experiment has shown that the design cannot work.
 - **Milestone status: ADDITIONAL EXPERIMENTS REQUIRED.**
 
 On one Mac, Sonora captured system audio, muted the original, passed the audio through its own
@@ -13,7 +13,6 @@ was tried. Nothing was installed.
 
 Missing for a conditional verdict:
 
-- E2: how soon playback returns, as heard by the owner.
 - E4: explicit confirmation of the four levels and of no second copy of the sound.
 - E6: ten minutes heard in full. The owner heard only part of the run.
 
@@ -54,9 +53,10 @@ The tap excludes Sonora and mutes the original audio while it is read. See
 | Case | Commit | Measured | Heard | Result |
 | --- | --- | --- | --- | --- |
 | E1 Silent mode | `fa53fa2` | Signal captured in all 50 readings, output 0, settings unchanged | Music went silent and returned by itself | Passed |
-| E2 Interruption | `fa53fa2`, repeated on `2cfd0b0` | First run: process ended 0.5 s after the request. Repeat: clean exit and unchanged settings, not timed | Music returned | Recovery time missing |
-| E2 Hang | `fa53fa2` | The internal deadline ended the process after 15 s | Music returned | Recovery time missing |
-| E2 Forced kill | `fa53fa2` | Process gone 0.1 s after SIGKILL, and a new run then worked | Music returned | Recovery time missing |
+| E2 Interruption | `f1d3a80` | Process ended 0.5 s after the request, settings unchanged | Music returned within 0.6 s of that | Passed |
+| E2 Hang | `f1d3a80` | The internal deadline ended the process after 15.1 s, settings unchanged | Music returned within 0.5 s of that | Passed |
+| E2 Forced kill | `f1d3a80` | Process gone 0.2 s after SIGKILL, settings unchanged, and a new run then worked | Music returned within 1.3 s of that | Passed |
+| E2 Normal stop | `f1d3a80` | Run completed, settings unchanged | Music returned within 0.6 s of the process ending | Passed |
 | E3 Self-capture | `2cfd0b0` | Marker sent at 0.03, captured level 0 during it and for 1 s after | Marker was audible | Passed, see note |
 | E4 Playback | `2cfd0b0` | Output to input ratio 1.0, 0.1, 0 and 1.0, as requested | "It sounded good" | Listening details missing |
 | E5 Permission denied | `e7c623f` | The run started without an error. All 50 readings were 0, and it reported "no sound was captured" | Music was silent during the run and then returned | Failure is visible, but playback is muted |
@@ -85,7 +85,9 @@ Notes:
   the new device or restart, which the product will need. A first sample-rate attempt was
   abandoned and showed that closing the terminal left the experiment running without its
   launcher. Commit `d1d0ff5` fixes this, checked with a stand-in program.
-- **E2 timing:** the times show when the process ended, not when sound returned.
+- **E2 timing:** the owner pressed a key on hearing the music, so each time includes human
+  reaction and is an upper bound. An earlier round on `fa53fa2` also recovered in every case, but
+  was not timed.
 - **E9:** the gap is an estimate: 662,528 frames in 75.19 s leave 61.4 s without callbacks. The
   macOS power log (`pmset -g log`) shows software sleep at 11:30:41, entering "DarkWake", and a
   full wake at 11:31:42. That is not deep sleep. The run had one discontinuity and one overload.
@@ -101,7 +103,8 @@ Notes:
   devices from other plug-ins are refused unless the operator wrongly confirms them as physical.
 - **After these runs:** an audit found defects that the runs did not trigger. The code now goes
   silent before it logs the end of a run, checks settings after a failed start, and kills a stuck
-  process even without a terminal. These changes have not been run with real audio.
+  process even without a terminal. The E2 runs on `f1d3a80` include these changes. They
+  did not trigger the failure cases themselves.
 - **E3:** the run reported failure because the owner raised the volume during it. The
   self-capture check itself passed, and passed again in E4 and E6. An earlier attempt was
   inconclusive because the music was paused.
@@ -197,7 +200,7 @@ driver unless one of the untested outputs shows that this design cannot work.
 
 ## Next validation
 
-1. Repeat E2, E4 and E6 on the built-in speakers with the owner listening throughout.
+1. Repeat E4 and E6 on the built-in speakers with the owner listening throughout.
 2. Start with a tap that does not mute, detect signal, and only then mute.
 3. Repeat E1, E3, E4 and E6 on Bluetooth, HDMI and an external interface.
 4. Repeat the main cases on macOS 14.2 or raise the deployment target.
