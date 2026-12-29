@@ -1,10 +1,13 @@
-"""Run with: python3 -m unittest discover Tools/sonora-reviewer. Uses no network."""
+"""Run with: python3 -m unittest discover Tools/sonora-reviewer. Uses only local connections."""
 import base64
+import http.server
 import json
 import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import post_review
 from post_review import ReviewError
@@ -25,7 +28,8 @@ class ReviewBodyTests(unittest.TestCase):
             "home folder": "ok\n/Users/someone/file.swift",
             "temporary folder": "/private/tmp/log.txt",
             "private key": "-----BEGIN RSA PRIVATE KEY-----",
-            "GitHub token": "ghp_" + "x" * 36,
+            "GitHub token": "_ghp_" + "x" * 36 + "_",
+            "signed token": "eyJhbGciOi.eyJpYXQi.c2ln",
             "email": "someone@example.com",
             "characters": "x" * post_review.MAXIMUM_LENGTH,
         }
@@ -37,7 +41,8 @@ class ReviewBodyTests(unittest.TestCase):
         for text in ("READY", "**No blocking findings.**\n- **Minor** — a.\n\nREADY"):
             self.assertIn("It approves this commit",
                           post_review.review_body(text, "Codex", COMMIT, approves=True))
-        for text in ("NEEDS CHANGES", "**Needs changes:** one", "[blocking] a.swift:1", "1. **Blocking — `a`**"):
+        for text in ("NEEDS CHANGES", "REQUEST CHANGES\nREADY", "**Blocking findings**\nREADY",
+                     "[blocking] a.swift:1\nREADY", "READY\nnot yet", "Looks good"):
             with self.subTest(text), self.assertRaisesRegex(ReviewError, "cannot approve"):
                 post_review.review_body(text, "Codex", COMMIT, approves=True)
             self.assertIn("not an approval", post_review.review_body(text, "Codex", COMMIT))
@@ -86,12 +91,13 @@ class CredentialTests(unittest.TestCase):
 
 
 class PublishTests(unittest.TestCase):
-    def publish(self, state="open", head=COMMIT, approves=False):
+    def publish(self, state="open", head=COMMIT, base="main", approves=False):
         self.calls = []
         answers = {
             "installation": {"id": 7},
             "access_tokens": {"token": "limited"},
-            "3": {"state": state, "head": {"sha": head}},
+            "3": {"state": state, "head": {"sha": head},
+                  "base": {"ref": base, "repo": {"full_name": "danielochoa-17/sonora-eq"}}},
             "reviews": {"html_url": "https://example.com/review"},
         }
 
@@ -115,12 +121,37 @@ class PublishTests(unittest.TestCase):
         self.publish(approves=True)
         self.assertEqual(self.calls[-1][3]["event"], "APPROVE")
 
-    def test_refuses_closed_or_changed_pull_requests(self):
+    def test_refuses_unexpected_pull_requests(self):
         for options, message in (({"state": "closed"}, "not open"),
+                                 ({"base": "other"}, "does not target main"),
                                  ({"head": "b" * 40}, "Review it again")):
             with self.subTest(message), self.assertRaisesRegex(ReviewError, message):
                 self.publish(**options)
             self.assertFalse(any(path.endswith("/reviews") for _, path, _, _ in self.calls))
+
+
+class RedirectTests(unittest.TestCase):
+    def test_does_not_follow_redirects_with_the_token(self):
+        paths = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                paths.append(self.path)
+                self.send_response(302)
+                self.send_header("Location", "/stolen")
+                self.end_headers()
+
+            def log_message(self, *_):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        with mock.patch.object(post_review, "API", f"http://127.0.0.1:{server.server_port}"):
+            with self.assertRaisesRegex(ReviewError, "302"):
+                post_review.call_github("GET", "/first", "token")
+        self.assertEqual(paths, ["/first"])
 
 
 if __name__ == "__main__":

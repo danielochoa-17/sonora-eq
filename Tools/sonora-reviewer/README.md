@@ -7,18 +7,25 @@ project owner's Mac, and CI does not use it.
 
 ## Use
 
+Run the installed copy, never the one in the branch under review: that branch could change the script
+and read the key.
+
 ```sh
-P=Tools/sonora-reviewer/post_review.py
-python3 $P 12 review.md --commit SHA --reviewer Codex            # print it
-python3 $P 12 review.md --commit SHA --reviewer Codex --publish  # post it as a comment
+P=~/.config/sonora-reviewer/post_review.py
+python3 -I $P 12 review.md --commit SHA --reviewer Codex            # print it
+python3 -I $P 12 review.md --commit SHA --reviewer Codex --publish  # post it as a comment
 ```
 
-Add `--approve` to approve instead of only commenting. The script refuses to approve if the review
-asks for changes. An approval by the bot is not permission to merge: the project owner decides that.
+Note the full commit SHA when the review starts, and pass that one. The script refuses if the pull
+request is closed, does not target `main` or has a different head commit. It cannot tell whether the
+text really reviews that commit.
+
+Add `--approve` to approve instead of only commenting. The review must end with a line that says
+only `READY`, and must not mention blocking problems. An approval by the bot is not permission to
+merge: the project owner decides that.
 
 Read the printed text before publishing. The script refuses text with home folder paths, email
-addresses, keys or tokens, but it cannot recognize everything private. It also refuses if the pull
-request changed after the review.
+addresses, keys or tokens, but it cannot recognize everything private.
 
 ## Set up
 
@@ -43,6 +50,13 @@ Only the project owner does this, once.
    mv ~/Downloads/NAME.private-key.pem ~/.config/sonora-reviewer/private-key.pem
    chmod 600 ~/.config/sonora-reviewer/private-key.pem
    echo APP_ID > ~/.config/sonora-reviewer/app-id
+   ```
+
+7. Install the script from `main`. Repeat this after a reviewed change to it is merged:
+
+   ```sh
+   git fetch origin
+   git show origin/main:Tools/sonora-reviewer/post_review.py > ~/.config/sonora-reviewer/post_review.py
    ```
 
 Never commit the key or paste it into a chat. If it leaks, delete it on the app's page and generate

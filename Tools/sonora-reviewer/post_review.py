@@ -18,6 +18,7 @@ from pathlib import Path
 
 OWNER = "danielochoa-17"
 REPOSITORY = "sonora-eq"
+BASE_BRANCH = "main"
 API = "https://api.github.com"
 CONFIG = Path.home() / ".config/sonora-reviewer"
 MAXIMUM_LENGTH = 65_000  # GitHub accepts 65,536 characters.
@@ -25,13 +26,16 @@ PRIVATE_TEXT = {
     "a home folder path": re.compile(r"/Users/[^/\s]+|/home/[^/\s]+"),
     "a temporary folder path": re.compile(r"/private/(?:tmp|var)/"),
     "a private key": re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
-    "a GitHub token": re.compile(r"\b(?:gh[a-z]_|github_pat_)\w{16,}"),
+    "a GitHub token": re.compile(r"(?:gh[a-z]_|github_pat_)\w{16,}"),
+    "a signed token": re.compile(r"eyJ[\w-]+\.[\w-]+\.[\w-]+"),
     "an email address": re.compile(r"\b[\w.+-]+@[\w-]+\.[a-z]{2,}\b", re.IGNORECASE),
 }
 
 
-# Wording that the reviewers use when a change is not ready.
-BLOCKING_TEXT = re.compile(r"needs changes|\[blocking\]|\*\*blocking\b(?! findings)", re.IGNORECASE)
+# Any of these prevents an approval, even in a review that ends with READY.
+BLOCKING_TEXT = re.compile(
+    r"needs changes|request(?:s|ed|ing)? changes|(?<!no )(?<!non-)\bblocking\b", re.IGNORECASE
+)
 
 
 class ReviewError(Exception):
@@ -46,8 +50,11 @@ def review_body(text, reviewer, commit, approves=False):
     """
     if not text.strip():
         raise ReviewError("the review is empty")
-    if approves and BLOCKING_TEXT.search(text):
-        raise ReviewError("the review asks for changes, so it cannot approve")
+    if approves:
+        if text.strip().splitlines()[-1].strip() != "READY":
+            raise ReviewError("the last line is not READY, so the review cannot approve")
+        if BLOCKING_TEXT.search(text):
+            raise ReviewError("the review mentions blocking problems, so it cannot approve")
     for name, pattern in PRIVATE_TEXT.items():
         match = pattern.search(text)
         if match:
@@ -96,6 +103,13 @@ def app_token(app_id, key, now):
     return (content + b"." + encode(signed.stdout)).decode()
 
 
+class RefuseRedirects(urllib.request.HTTPRedirectHandler):
+    """Python would send the token to the new address, even on another host."""
+
+    def redirect_request(self, *_):
+        return None
+
+
 def call_github(method, path, token, payload=None):
     request = urllib.request.Request(
         API + path, method=method,
@@ -109,7 +123,8 @@ def call_github(method, path, token, payload=None):
         },
     )
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
+        opener = urllib.request.build_opener(RefuseRedirects)
+        with opener.open(request, timeout=30) as response:
             return json.load(response)
     except urllib.error.HTTPError as error:
         detail = error.read().decode(errors="replace")[:300]
@@ -130,6 +145,9 @@ def publish(number, commit, body, token, approves=False, call=call_github):
     pull = call("GET", f"{repository}/pulls/{number}", access)
     if pull["state"] != "open":
         raise ReviewError(f"pull request {number} is not open")
+    base = pull["base"]
+    if (base["repo"]["full_name"], base["ref"]) != (f"{OWNER}/{REPOSITORY}", BASE_BRANCH):
+        raise ReviewError(f"pull request {number} does not target {BASE_BRANCH}")
     if pull["head"]["sha"] != commit:
         raise ReviewError(
             f"pull request {number} is now at {pull['head']['sha'][:7]}, but the review is of "
