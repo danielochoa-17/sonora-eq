@@ -28,13 +28,15 @@ PRIVATE_TEXT = {
     "a private key": re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
     "a GitHub token": re.compile(r"(?:gh[a-z]_|github_pat_)\w{16,}"),
     "a signed token": re.compile(r"eyJ[\w-]+\.[\w-]+\.[\w-]+"),
-    "an email address": re.compile(r"\b[\w.+-]+@[\w-]+\.[a-z]{2,}\b", re.IGNORECASE),
+    "an email address": re.compile(r"[\w.+-]+@[\w-]+\.[a-z]{2,}", re.IGNORECASE),
 }
 
 
-# Any of these prevents an approval, even in a review that ends with READY.
+# Any of these prevents an approval, even in a review that ends with READY. They are compared with
+# lowercase words separated by one space, so formatting and line breaks cannot hide them.
 BLOCKING_TEXT = re.compile(
-    r"needs changes|request(?:s|ed|ing)? changes|(?<!no )(?<!non-)\bblocking\b", re.IGNORECASE
+    r"\b(?:needs? changes|request(?:s|ed|ing)? changes|changes (?:requested|required|needed)"
+    r"|(?<!no )(?<!non )blocking)\b"
 )
 
 
@@ -53,7 +55,7 @@ def review_body(text, reviewer, commit, approves=False):
     if approves:
         if text.strip().splitlines()[-1].strip() != "READY":
             raise ReviewError("the last line is not READY, so the review cannot approve")
-        if BLOCKING_TEXT.search(text):
+        if BLOCKING_TEXT.search(re.sub(r"[\W_]+", " ", text.lower())):
             raise ReviewError("the review mentions blocking problems, so it cannot approve")
     for name, pattern in PRIVATE_TEXT.items():
         match = pattern.search(text)
@@ -161,7 +163,7 @@ def publish(number, commit, body, token, approves=False, call=call_github):
 
 
 def main(arguments=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("number", type=int, help="pull request number")
     parser.add_argument("review", type=Path, help="Markdown file with the review")
     parser.add_argument("--commit", required=True, help="full SHA of the reviewed commit")
