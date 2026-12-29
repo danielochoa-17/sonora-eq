@@ -28,7 +28,7 @@ PRIVATE_TEXT = {
     "a private key": re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
     "a GitHub token": re.compile(r"(?:gh[a-z]_|github_pat_)\w{16,}"),
     "a signed token": re.compile(r"eyJ[\w-]+\.[\w-]+\.[\w-]+"),
-    "an email address": re.compile(r"[\w.+-]+@[\w-]+\.[a-z]{2,}", re.IGNORECASE),
+    "an email address": re.compile(r"[\w.+-]{1,64}@[\w-]+\.[a-z]{2,}", re.IGNORECASE),
 }
 
 
