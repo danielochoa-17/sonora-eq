@@ -37,8 +37,8 @@ These do not exist yet. Each one is created when its first real code is written.
 
 ## Audio routing
 
-System-wide routing is not validated yet. On one Mac, an experiment captured, muted,
-processed and played system audio without installing a driver, but some evidence is missing. The design is proposed in
+System-wide routing is conditionally validated on one Mac. An experiment captured, muted,
+processed and played system audio without installing a driver. The design is proposed in
 [ADR-0002](ADR/ADR-0002-audio-routing.md), and the evidence and its limits are in the
 [feasibility report](M1-AUDIO-ROUTING-FEASIBILITY.md).
 

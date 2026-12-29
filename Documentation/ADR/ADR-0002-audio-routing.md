@@ -25,7 +25,6 @@ without installing anything. The evidence is in the
 
 ## Conditions
 
-- The missing listening evidence in the report must be completed before this is accepted.
 - Missing permission must be detected before the original audio is muted.
 - Support for macOS 14.2, Bluetooth, HDMI and external interfaces needs its own evidence.
 - Permission and routing must be tested with a real signing identity and distribution format.

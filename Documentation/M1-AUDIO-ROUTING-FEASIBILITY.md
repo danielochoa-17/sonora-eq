@@ -2,21 +2,16 @@
 
 ## Summary
 
-- **Architecture verdict: NOT VALIDATED yet.** The plan requires complete listening evidence for
-  E4 and E6, and some of it is missing. No experiment has shown that the design cannot work.
-- **Milestone status: ADDITIONAL EXPERIMENTS REQUIRED.**
+- **Architecture verdict: CONDITIONALLY VALIDATED.** E1 to E4 and E6 passed on the built-in
+  speakers. Other cases are unverified or need work, as listed below.
+- **Milestone status: READY FOR REVIEW.** The project owner decides on acceptance.
 
 On one Mac, Sonora captured system audio, muted the original, passed the audio through its own
-callback and played it on the built-in speakers and on wired headphones. The counters show no
-interruption in ten minutes, and the owner heard playback return after every kind of exit that
-was tried. Nothing was installed.
+callback and played it on the built-in speakers and on wired headphones. Ten minutes on the
+speakers had no detected interruption, and the owner heard none. Playback returned after every
+kind of exit that was tried. Nothing was installed.
 
-Missing for a conditional verdict:
-
-- E4: explicit confirmation of the four levels and of no second copy of the sound.
-- E6: ten minutes heard in full. The owner heard only part of the run.
-
-These conditions would still apply after that:
+The verdict depends on these conditions:
 
 1. The product detects missing permission before it mutes audio. Today a denial leaves the user
    without sound.
@@ -58,10 +53,10 @@ The tap excludes Sonora and mutes the original audio while it is read. See
 | E2 Forced kill | `f1d3a80` | Process gone 0.2 s after SIGKILL, settings unchanged, and a new run then worked | Music returned within 1.3 s of that | Passed |
 | E2 Normal stop | `f1d3a80` | Run completed, settings unchanged | Music returned within 0.6 s of the process ending | Passed |
 | E3 Self-capture | `2cfd0b0` | Marker sent at 0.03, captured level 0 during it and for 1 s after | Marker was audible | Passed, see note |
-| E4 Playback | `2cfd0b0` | Output to input ratio 1.0, 0.1, 0 and 1.0, as requested | "It sounded good" | Listening details missing |
+| E4 Playback | `82bc58a` | Output to input ratio 1.0, 0.1, 0 and 1.0, as requested | All four levels in order. No clicks, echo or second copy | Passed |
 | E5 Permission denied | `e7c623f` | The run started without an error. All 50 readings were 0, and it reported "no sound was captured" | Music was silent during the run and then returned | Failure is visible, but playback is muted |
 | E5 Bare executable | `e7c623f` | Same as above, with 49 readings | No permission prompt was seen | No capture |
-| E6 Ten minutes | `2cfd0b0` | See below | Nothing unusual in the part that was heard. Not listened to in full | Full listening missing |
+| E6 Ten minutes | `82bc58a` | See below | Heard in full. No dropouts, clicks or echo | Passed |
 | E7 Sample rate | `d1d0ff5` | Wired headphones changed from 48 to 44.1 kHz. The run stopped and named the change | Music returned | Passed |
 | E7 Default output | `d1d0ff5` | Changed from headphones to speakers. The run stopped and named the change | Music returned | Passed |
 | E7 Disconnection | `d1d0ff5` | Headphones unplugged. The run stopped because the device could no longer be read | Music returned | Passed |
@@ -88,6 +83,8 @@ Notes:
 - **E2 timing:** the owner pressed a key on hearing the music, so each time includes human
   reaction and is an upper bound. An earlier round on `fa53fa2` also recovered in every case, but
   was not timed.
+- **E4 and E6:** one session covered both. Two earlier sessions on `2cfd0b0` gave the same ratios
+  and no discontinuities, but the owner had not confirmed each level or heard ten minutes in full.
 - **E9:** the gap is an estimate: 662,528 frames in 75.19 s leave 61.4 s without callbacks. The
   macOS power log (`pmset -g log`) shows software sleep at 11:30:41, entering "DarkWake", and a
   full wake at 11:31:42. That is not deep sleep. The run had one discontinuity and one overload.
@@ -113,12 +110,12 @@ Notes:
 
 | Measurement | Value |
 | --- | --- |
-| Running time | 609.8 s |
-| Callbacks | 57,160, or 93.74 per second. 48,000 / 512 gives 93.75 |
+| Running time | 611.7 s |
+| Callbacks | 57,343, or 93.74 per second. 48,000 / 512 gives 93.75 |
 | Input and output discontinuities | 0 and 0 |
 | Overloads, layout faults, clipped samples | 0, 0 and 0 |
-| Time in callback | 0.048 ms on average, 0.080 ms at most, of 10.67 ms available |
-| Processor use of the experiment | 0.96 % of one core |
+| Time in callback | 0.044 ms on average, 0.080 ms at most, of 10.67 ms available |
+| Processor use of the experiment | 0.89 % of one core |
 
 The callback time is **not** end-to-end latency. Processor use does not include work that macOS
 does in its own audio process.
@@ -194,18 +191,17 @@ not tested.
 
 ## Recommendation
 
-Complete the missing evidence first. If it passes, adopt the private aggregate device with a
-process tap as the routing design, under the conditions in the summary. [ADR-0002](ADR/ADR-0002-audio-routing.md) proposes this decision. Do not install a
+Adopt the private aggregate device with a process tap as the routing design, under the conditions
+in the summary. [ADR-0002](ADR/ADR-0002-audio-routing.md) proposes this decision. Do not install a
 driver unless one of the untested outputs shows that this design cannot work.
 
 ## Next validation
 
-1. Repeat E4 and E6 on the built-in speakers with the owner listening throughout.
-2. Start with a tap that does not mute, detect signal, and only then mute.
-3. Repeat E1, E3, E4 and E6 on Bluetooth, HDMI and an external interface.
-4. Repeat the main cases on macOS 14.2 or raise the deployment target.
-5. Measure end-to-end latency with a loopback device.
-6. Test deep sleep, and playback for several hours.
+1. Start with a tap that does not mute, detect signal, and only then mute.
+2. Repeat E1, E3, E4 and E6 on Bluetooth, HDMI and an external interface.
+3. Repeat the main cases on macOS 14.2 or raise the deployment target.
+4. Measure end-to-end latency with a loopback device.
+5. Test deep sleep, and playback for several hours.
 
 ## Sources
 
