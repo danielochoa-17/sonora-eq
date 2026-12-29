@@ -35,20 +35,28 @@ These do not exist yet. Each one is created when its first real code is written.
 | `AudioMonitoring` | Levels and engine health |
 | `Apps/SonoraApp` | SwiftUI application |
 
-## Unvalidated audio architecture
+## Audio routing
 
-The design for system-wide equalization has not been validated. Core Audio Process
-Taps can capture audio, but we do not assume that they provide a complete output
-equalizer on their own. A prototype must answer at least these questions:
+System-wide routing is conditionally validated on one Mac. An experiment captured, muted,
+processed and played system audio without installing a driver. The design is proposed in
+[ADR-0002](ADR/ADR-0002-audio-routing.md), and the evidence and its limits are in the
+[feasibility report](M1-AUDIO-ROUTING-FEASIBILITY.md).
 
-- Can the original audio be muted reliably while the processed audio plays?
-- What latency and clock drift appear between capture and output?
-- What happens when the output device or its sample rate changes?
-- Which permissions, signing and distribution limits apply?
+Open questions:
+
+- How does the product detect missing permission before it mutes audio?
+- Does the design work with Bluetooth, HDMI, external interfaces and macOS 14.2?
+- What is the end-to-end latency?
+- What do signing and distribution change?
+
+## Experiments
+
+`Experiments/AudioRouting` holds the M1 experiment: `RealtimeCore`, `RoutingSupport` and
+`RoutingExperiment`. It may use production modules. No production module may depend on it.
 
 ## Known limitations
 
-- There is no application target and no audio functionality.
+- There is no application target. The only audio code is an experiment.
 - `PresetManager` converts data only. It does not read or write files.
 - Band and preamp ranges are provisional until the DSP engine exists. Narrowing them
   later would reject existing presets and needs a new schema version.

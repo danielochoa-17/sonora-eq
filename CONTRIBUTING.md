@@ -1,5 +1,19 @@
 # Contributing
 
+## Roles and review
+
+| Role | Responsibility |
+| --- | --- |
+| Project owner | Final authority over architecture, scope, milestones and technical decisions |
+| Claude | Lead implementation of approved milestones |
+| Codex | Independent audit, and implementation support when asked |
+| Claude reviewer | Reviews pull requests against these rules |
+| ChatGPT | External advice, without authority over the repository |
+
+A milestone goes through these steps in order: the owner approves the plan, the change is
+implemented and tested, reviewers audit it, valid findings are fixed, and the owner accepts it.
+No agent can accept a milestone or merge one into `main` without the owner's approval.
+
 ## Workflow
 
 1. Branch from `main`. Use `feature/`, `fix/`, `docs/` or `chore/` plus a short name.
@@ -56,7 +70,7 @@ Write commit subjects as `type: summary`, for example `fix: reject blank preset 
 - Optimizing without a measurement, except for the real-time audio rules.
 - Tests that check implementation details instead of behavior.
 
-**Real-time audio thread** (for later milestones)
+**Real-time audio thread**
 
 - Do not allocate memory, take locks, block, log, or access files or the network.
 
