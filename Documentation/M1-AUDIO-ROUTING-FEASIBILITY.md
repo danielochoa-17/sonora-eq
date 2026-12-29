@@ -34,7 +34,7 @@ The tap excludes Sonora and mutes the original audio while it is read. See
 
 | Item | Value |
 | --- | --- |
-| Dates | 2026-12-26 and 2026-12-27 |
+| Dates | 2026-12-26, 2026-12-27 and 2026-12-29 |
 | Mac | Apple M3, 8 cores |
 | System | macOS 27.2.1, SDK 27.0 |
 | Outputs | Built-in speakers and wired headphones, 48 kHz, stereo, 512-frame buffer |
@@ -48,8 +48,8 @@ The tap excludes Sonora and mutes the original audio while it is read. See
 | Case | Commit | Measured | Heard | Result |
 | --- | --- | --- | --- | --- |
 | E1 Silent mode | `fa53fa2` | Signal captured in all 50 readings, output 0, settings unchanged | Music went silent and returned by itself | Passed |
-| E2 Interruption | `f1d3a80` | Process ended 0.5 s after the request, settings unchanged | Music returned within 0.6 s of that | Passed |
-| E2 Hang | `f1d3a80` | The internal deadline ended the process after 15.1 s, settings unchanged | Music returned within 0.5 s of that | Passed |
+| E2 Interruption | `f1d3a80` | Process ended 0.5 s after the request, settings unchanged | Music returned within 0.61 s of that | Passed |
+| E2 Hang | `f1d3a80` | The internal deadline ended the process after 15.1 s, settings unchanged | Music returned within 0.54 s of that | Passed |
 | E2 Forced kill | `f1d3a80` | Process gone 0.2 s after SIGKILL, settings unchanged, and a new run then worked | Music returned within 1.3 s of that | Passed |
 | E2 Normal stop | `f1d3a80` | Run completed, settings unchanged | Music returned within 0.6 s of the process ending | Passed |
 | E3 Self-capture | `2cfd0b0` | Marker sent at 0.03, captured level 0 during it and for 1 s after | Marker was audible | Passed, see note |
