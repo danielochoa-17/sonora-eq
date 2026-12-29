@@ -20,9 +20,17 @@ Note the full commit SHA when the review starts, and pass that one. The script r
 request is closed, does not target `main` or has a different head commit. It cannot tell whether the
 text really reviews that commit.
 
-Add `--approve` to approve instead of only commenting. The review must end with a line that says
-only `READY`, and must not mention blocking problems. An approval by the bot is not permission to
-merge: the project owner decides that.
+Add `--approve` to approve instead of only commenting. The review must end with these two lines, and
+must not use the word "blocking" anywhere else:
+
+```text
+No blocking findings.
+READY
+```
+
+The script also refuses a few contradictory phrases, but it does not understand the text. Whoever
+publishes must read it first. An approval by the bot is not permission to merge: the project owner
+decides that.
 
 Read the printed text before publishing. The script refuses text with home folder paths, email
 addresses, keys or tokens, but it cannot recognize everything private.

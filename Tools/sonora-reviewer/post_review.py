@@ -32,12 +32,10 @@ PRIVATE_TEXT = {
 }
 
 
-# Any of these prevents an approval, even in a review that ends with READY. They are compared with
-# lowercase words separated by one space, so formatting and line breaks cannot hide them.
-BLOCKING_TEXT = re.compile(
-    r"\b(?:needs? changes|request(?:s|ed|ing)? changes|changes (?:requested|required|needed)"
-    r"|(?<!no )(?<!non )blocking)\b"
-)
+# An approval must end with these lines. Prose cannot be understood reliably, so the format is fixed.
+APPROVAL_ENDING = ["No blocking findings.", "READY"]
+# A safety net for contradictions. It has no exceptions, so a doubtful review is refused.
+CONTRADICTION = re.compile(r"\b(?:not ready|needs? changes|request(?:s|ed|ing)? changes)\b")
 
 
 class ReviewError(Exception):
@@ -53,10 +51,12 @@ def review_body(text, reviewer, commit, approves=False):
     if not text.strip():
         raise ReviewError("the review is empty")
     if approves:
-        if text.strip().splitlines()[-1].strip() != "READY":
-            raise ReviewError("the last line is not READY, so the review cannot approve")
-        if BLOCKING_TEXT.search(re.sub(r"[\W_]+", " ", text.lower())):
-            raise ReviewError("the review mentions blocking problems, so it cannot approve")
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        if lines[-2:] != APPROVAL_ENDING:
+            raise ReviewError(f"to approve, the last lines must be: {' / '.join(APPROVAL_ENDING)}")
+        words = re.sub(r"[\W_]+", " ", text.lower())
+        if words.count("blocking") != 1 or CONTRADICTION.search(words):
+            raise ReviewError("the review contradicts its verdict, so it cannot approve")
     for name, pattern in PRIVATE_TEXT.items():
         match = pattern.search(text)
         if match:

@@ -39,14 +39,21 @@ class ReviewBodyTests(unittest.TestCase):
             with self.subTest(expected), self.assertRaisesRegex(ReviewError, expected):
                 post_review.review_body(text, "Claude", COMMIT)
 
-    def test_approval_is_stated_and_needs_a_ready_review(self):
-        for text in ("READY", "**No blocking findings.**\n- **Minor** — a non-blocking note.\n\nREADY"):
+    def test_approval_needs_the_fixed_ending(self):
+        ending = "No blocking findings.\n\nREADY\n"
+        for text in (ending, "[minor] a.swift:1 — No changes needed.\n" + ending):
             self.assertIn("It approves this commit",
                           post_review.review_body(text, "Codex", COMMIT, approves=True))
-        for text in ("NEEDS CHANGES", "REQUEST CHANGES\nREADY", "**Blocking findings**\nREADY",
-                     "__Blocking findings__\nREADY", "REQUEST\n**CHANGES**\nREADY",
-                     "[blocking] a.swift:1\nREADY", "READY\nnot yet", "Looks good"):
-            with self.subTest(text), self.assertRaisesRegex(ReviewError, "cannot approve"):
+        refused = (
+            "READY", "Looks good", "NEEDS CHANGES", ending + "not yet",
+            "[blocking] a.swift:1\n" + ending,
+            "Ready to merge? No.\n[blocking] a.swift:1\n" + ending,
+            "__Blocking findings__\n" + ending,
+            "NOT\n**READY**\n" + ending,
+            "REQUEST\n**CHANGES**\n" + ending,
+        )
+        for text in refused:
+            with self.subTest(text), self.assertRaisesRegex(ReviewError, "approve"):
                 post_review.review_body(text, "Codex", COMMIT, approves=True)
             self.assertIn("not an approval", post_review.review_body(text, "Codex", COMMIT))
 
