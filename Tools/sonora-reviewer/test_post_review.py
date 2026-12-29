@@ -1,0 +1,114 @@
+"""Run with: python3 -m unittest discover Tools/sonora-reviewer. Uses no network."""
+import base64
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import post_review
+from post_review import ReviewError
+
+COMMIT = "a" * 40
+
+
+class ReviewBodyTests(unittest.TestCase):
+    def test_names_the_reviewer_and_commit(self):
+        body = post_review.review_body("Ready.\n", "Codex", COMMIT)
+        self.assertIn("Automated review by Codex", body)
+        self.assertIn("aaaaaaa", body)
+        self.assertTrue(body.endswith("Ready.\n"))
+
+    def test_rejects_private_or_unusable_text(self):
+        cases = {
+            "empty": " \n",
+            "home folder": "ok\n/Users/someone/file.swift",
+            "temporary folder": "/private/tmp/log.txt",
+            "private key": "-----BEGIN RSA PRIVATE KEY-----",
+            "GitHub token": "ghp_" + "x" * 36,
+            "email": "someone@example.com",
+            "characters": "x" * post_review.MAXIMUM_LENGTH,
+        }
+        for expected, text in cases.items():
+            with self.subTest(expected), self.assertRaisesRegex(ReviewError, expected):
+                post_review.review_body(text, "Claude", COMMIT)
+
+    def test_reports_the_line_of_private_text(self):
+        with self.assertRaisesRegex(ReviewError, "line 2 "):
+            post_review.review_body("ok\n/Users/someone/file", "Claude", COMMIT)
+
+
+class CredentialTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.folder = Path(temporary.name)
+        self.key = self.folder / "private-key.pem"
+        subprocess.run(["/usr/bin/openssl", "genrsa", "-out", str(self.key), "2048"],
+                       check=True, capture_output=True)
+        self.key.chmod(0o600)
+        (self.folder / "app-id").write_text("12345\n")
+
+    def test_reads_valid_credentials(self):
+        self.assertEqual(post_review.read_credentials(self.folder), ("12345", self.key))
+
+    def test_rejects_a_key_that_others_can_read(self):
+        self.key.chmod(0o644)
+        with self.assertRaisesRegex(ReviewError, "chmod 600"):
+            post_review.read_credentials(self.folder)
+
+    def test_rejects_missing_files(self):
+        self.key.unlink()
+        with self.assertRaisesRegex(ReviewError, "does not exist"):
+            post_review.read_credentials(self.folder)
+
+    def test_token_has_a_valid_signature_and_short_life(self):
+        content, _, signature = post_review.app_token("12345", self.key, 1_000).rpartition(".")
+        decode = lambda text: base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+        self.assertEqual(json.loads(decode(content.split(".")[1])),
+                         {"iat": 940, "exp": 1_540, "iss": "12345"})
+        public, signed = self.folder / "public.pem", self.folder / "signature"
+        subprocess.run(["/usr/bin/openssl", "rsa", "-in", str(self.key), "-pubout", "-out", str(public)],
+                       check=True, capture_output=True)
+        signed.write_bytes(decode(signature))
+        subprocess.run(["/usr/bin/openssl", "dgst", "-sha256", "-verify", str(public),
+                        "-signature", str(signed)],
+                       input=content.encode(), check=True, capture_output=True)
+
+
+class PublishTests(unittest.TestCase):
+    def publish(self, state="open", head=COMMIT):
+        self.calls = []
+        answers = {
+            "installation": {"id": 7},
+            "access_tokens": {"token": "limited"},
+            "3": {"state": state, "head": {"sha": head}},
+            "reviews": {"html_url": "https://example.com/review"},
+        }
+
+        def call(method, path, token, payload=None):
+            self.calls.append((method, path, token, payload))
+            return answers[path.rsplit("/", 1)[1]]
+
+        return post_review.publish(3, COMMIT, "text", "app", call)
+
+    def test_posts_a_comment_with_a_limited_token(self):
+        self.assertEqual(self.publish(), "https://example.com/review")
+        self.assertEqual(self.calls[1][3], {
+            "repositories": ["sonora-eq"], "permissions": {"pull_requests": "write"},
+        })
+        method, path, token, payload = self.calls[-1]
+        self.assertEqual((method, path, token),
+                         ("POST", "/repos/danielochoa-17/sonora-eq/pulls/3/reviews", "limited"))
+        self.assertEqual(payload, {"commit_id": COMMIT, "body": "text", "event": "COMMENT"})
+
+    def test_refuses_closed_or_changed_pull_requests(self):
+        for options, message in (({"state": "closed"}, "not open"),
+                                 ({"head": "b" * 40}, "Review it again")):
+            with self.subTest(message), self.assertRaisesRegex(ReviewError, message):
+                self.publish(**options)
+            self.assertFalse(any(path.endswith("/reviews") for _, path, _, _ in self.calls))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -17,6 +17,7 @@ swift test --filter PresetCodecTests   # one test class
 
 - `Packages/<Module>`: sources. `Tests/<Module>Tests`: tests.
 - `Experiments/`: evidence for decisions. Production modules must not depend on it.
+- `Tools/sonora-reviewer/`: posts finished reviews on GitHub as a bot.
 - `Package.swift`: every module and its dependencies.
 - `Documentation/ARCHITECTURE.md`: module responsibilities, dependency direction and
   open questions. Read it before adding a file, module or dependency.
@@ -54,6 +55,7 @@ If a routine detail is unclear, choose the simplest reversible option and say so
 - Merging a milestone into `main`.
 - Adding a third-party dependency.
 - Changing the preset file format, the deployment target, CI or the license.
+- Posting a review on GitHub with `Tools/sonora-reviewer`.
 - Pushing, opening a pull request or rewriting history, unless already authorized.
 
 ## Never
