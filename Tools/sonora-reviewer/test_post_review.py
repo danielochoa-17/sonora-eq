@@ -33,6 +33,15 @@ class ReviewBodyTests(unittest.TestCase):
             with self.subTest(expected), self.assertRaisesRegex(ReviewError, expected):
                 post_review.review_body(text, "Claude", COMMIT)
 
+    def test_approval_is_stated_and_needs_a_ready_review(self):
+        for text in ("READY", "**No blocking findings.**\n- **Minor** — a.\n\nREADY"):
+            self.assertIn("It approves this commit",
+                          post_review.review_body(text, "Codex", COMMIT, approves=True))
+        for text in ("NEEDS CHANGES", "**Needs changes:** one", "[blocking] a.swift:1", "1. **Blocking — `a`**"):
+            with self.subTest(text), self.assertRaisesRegex(ReviewError, "cannot approve"):
+                post_review.review_body(text, "Codex", COMMIT, approves=True)
+            self.assertIn("not an approval", post_review.review_body(text, "Codex", COMMIT))
+
     def test_reports_the_line_of_private_text(self):
         with self.assertRaisesRegex(ReviewError, "line 2 "):
             post_review.review_body("ok\n/Users/someone/file", "Claude", COMMIT)
@@ -77,7 +86,7 @@ class CredentialTests(unittest.TestCase):
 
 
 class PublishTests(unittest.TestCase):
-    def publish(self, state="open", head=COMMIT):
+    def publish(self, state="open", head=COMMIT, approves=False):
         self.calls = []
         answers = {
             "installation": {"id": 7},
@@ -90,7 +99,7 @@ class PublishTests(unittest.TestCase):
             self.calls.append((method, path, token, payload))
             return answers[path.rsplit("/", 1)[1]]
 
-        return post_review.publish(3, COMMIT, "text", "app", call)
+        return post_review.publish(3, COMMIT, "text", "app", approves, call)
 
     def test_posts_a_comment_with_a_limited_token(self):
         self.assertEqual(self.publish(), "https://example.com/review")
@@ -101,6 +110,10 @@ class PublishTests(unittest.TestCase):
         self.assertEqual((method, path, token),
                          ("POST", "/repos/danielochoa-17/sonora-eq/pulls/3/reviews", "limited"))
         self.assertEqual(payload, {"commit_id": COMMIT, "body": "text", "event": "COMMENT"})
+
+    def test_approves_only_when_asked(self):
+        self.publish(approves=True)
+        self.assertEqual(self.calls[-1][3]["event"], "APPROVE")
 
     def test_refuses_closed_or_changed_pull_requests(self):
         for options, message in (({"state": "closed"}, "not open"),

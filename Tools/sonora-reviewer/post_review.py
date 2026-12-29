@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Posts a finished review on a Sonora EQ pull request as the sonora-reviewer GitHub App.
 
-It only prints the review unless --publish is given. It never approves, merges or pushes.
+It only prints the review unless --publish is given, and only comments unless --approve is given.
+It never edits, merges or pushes.
 """
 import argparse
 import base64
@@ -29,22 +30,33 @@ PRIVATE_TEXT = {
 }
 
 
+# Wording that the reviewers use when a change is not ready.
+BLOCKING_TEXT = re.compile(r"needs changes|\[blocking\]|\*\*blocking\b(?! findings)", re.IGNORECASE)
+
+
 class ReviewError(Exception):
     """A problem that the operator can fix."""
 
 
-def review_body(text, reviewer, commit):
-    """Returns the text to publish. Raises ReviewError if it is empty, too long or private."""
+def review_body(text, reviewer, commit, approves=False):
+    """Returns the text to publish.
+
+    Raises ReviewError if it is empty, too long or private, or if it approves a change that the
+    review itself says is not ready.
+    """
     if not text.strip():
         raise ReviewError("the review is empty")
+    if approves and BLOCKING_TEXT.search(text):
+        raise ReviewError("the review asks for changes, so it cannot approve")
     for name, pattern in PRIVATE_TEXT.items():
         match = pattern.search(text)
         if match:
             line = text.count("\n", 0, match.start()) + 1
             raise ReviewError(f"line {line} contains {name}. Remove it before publishing")
+    meaning = "It approves this commit" if approves else "It is not an approval"
     body = (
         f"**Automated review by {reviewer}** of commit {commit[:7]}, posted at the project "
-        f"owner's request. It is not an approval.\n\n{text.strip()}\n"
+        f"owner's request. {meaning}.\n\n{text.strip()}\n"
     )
     if len(body) > MAXIMUM_LENGTH:
         raise ReviewError(f"the review has {len(body)} characters. The limit is {MAXIMUM_LENGTH}")
@@ -106,7 +118,7 @@ def call_github(method, path, token, payload=None):
         raise ReviewError(f"GitHub could not be reached: {error.reason}") from error
 
 
-def publish(number, commit, body, token, call=call_github):
+def publish(number, commit, body, token, approves=False, call=call_github):
     """Posts the review and returns its URL. `token` identifies the app."""
     repository = f"/repos/{OWNER}/{REPOSITORY}"
     installation = call("GET", f"{repository}/installation", token)
@@ -125,7 +137,7 @@ def publish(number, commit, body, token, call=call_github):
         )
     review = call(
         "POST", f"{repository}/pulls/{number}/reviews", access,
-        {"commit_id": commit, "body": body, "event": "COMMENT"},
+        {"commit_id": commit, "body": body, "event": "APPROVE" if approves else "COMMENT"},
     )
     return review["html_url"]
 
@@ -136,12 +148,15 @@ def main(arguments=None):
     parser.add_argument("review", type=Path, help="Markdown file with the review")
     parser.add_argument("--commit", required=True, help="full SHA of the reviewed commit")
     parser.add_argument("--reviewer", required=True, choices=["Claude", "Codex"])
+    parser.add_argument("--approve", action="store_true", help="approve instead of only commenting")
     parser.add_argument("--publish", action="store_true", help="post it. Without this, only print it")
     options = parser.parse_args(arguments)
     try:
         if not re.fullmatch(r"[0-9a-f]{40}", options.commit):
             raise ReviewError("--commit needs the full 40-character SHA")
-        body = review_body(options.review.read_text(), options.reviewer, options.commit)
+        body = review_body(
+            options.review.read_text(), options.reviewer, options.commit, options.approve
+        )
         if not options.publish:
             print(body)
             print(f"Not published. Target: {OWNER}/{REPOSITORY}, pull request {options.number}.",
@@ -149,7 +164,7 @@ def main(arguments=None):
             return 0
         app_id, key = read_credentials(CONFIG)
         token = app_token(app_id, key, int(time.time()))
-        print(publish(options.number, options.commit, body, token))
+        print(publish(options.number, options.commit, body, token, options.approve))
         return 0
     except (ReviewError, OSError, UnicodeDecodeError) as error:
         print(f"error: {error}", file=sys.stderr)
