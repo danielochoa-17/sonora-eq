@@ -45,7 +45,7 @@ play at half amplitude, about 6 dB lower. If Sonora captured itself, the repeate
 not add up to more than the original level.
 
 `--second-tap` keeps the first session running and only adds a second one that mutes. It asks
-whether that shortens the gap. The first runs did not measure a shorter one. Run it without `--play` first: the first
+whether that shortens the gap. With `--play-early` it did on one pair of AirPods. Run it without `--play` first: the first
 session must keep capturing sound while the second one mutes. Use continuous sound, because one
 second without it ends the run.
 

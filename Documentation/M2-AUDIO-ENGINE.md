@@ -19,7 +19,7 @@ defines each case.
 | Item | Value |
 | --- | --- |
 | Date | 2026-12-30 |
-| Commit | `7cd7b0e`. The second-tap runs used `4dbc1f7` |
+| Commit | `7cd7b0e`. The second-tap runs used `4dbc1f7`, and `aa22f8e` to play sooner |
 | Mac and system | Apple M3, macOS 27.2.1, SDK 27.0 |
 | Outputs | AirPods, built-in speakers and wired headphones, 48 kHz, stereo |
 | Other equalizers | eqMac application closed. Its driver was installed |
@@ -46,17 +46,20 @@ defines each case.
 
 The owner asked for a shorter gap than P4, so another way to mute was tried. The first session
 keeps capturing without muting. A second tap, on its own private device, mutes the original.
-Sonora plays only after the second tap captures sound. Both runs used the AirPods.
+Every run used the AirPods.
 
 | Run | Measured | Heard | Result |
 | --- | --- | --- | --- |
 | In silence | The first session captured sound in 40 of 40 readings while the second one muted. No discontinuities | Completely silent | Passed |
-| With playback | Sound in 49 of 49 readings, at half amplitude. No discontinuities. Settings unchanged | Not reported yet | Passed, listening pending |
+| Play after the second tap captures sound | First output after 225 ms. Sound in 49 of 49 readings. No discontinuities | A gap similar to P4 | Passed, no improvement |
+| Play after its first callback | First output after 76 ms. Sound in 49 of 49 readings. No discontinuities | Better, without echo | Passed |
+| Forced kill, playing after the first callback | First output after 59 ms. Sound stopped arriving after about 1 s, so the run ended by itself before the kill | | Inconclusive |
 
-With playback, the second device ran its first callback after 54 ms and captured sound after
-214 ms. Sonora's first output came at 225 ms, so the measured interval is **not shorter than P4**.
-Playing from the first callback could shorten it, but only if the original is already muted then.
-That is not known. A forced kill with two taps has not been tried.
+Times start at the second device. Its first callback came after 38 to 54 ms, and captured sound
+after 198 to 214 ms. Playing sooner is shorter than P4, which took 204 ms.
+
+macOS does not report when the original goes silent. The owner heard no echo in one run, so an
+overlap is still possible on other outputs. A forced kill with two taps is **not verified**.
 
 ### Silent interval by output
 
