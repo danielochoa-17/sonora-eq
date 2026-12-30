@@ -4,8 +4,8 @@ An experiment for milestones M1 and M2. It captures system audio with a private 
 through a callback and sends it to a physical output. It is not part of the product.
 
 Results, conditions and untested cases of M1 are in the
-[feasibility report](../../Documentation/M1-AUDIO-ROUTING-FEASIBILITY.md). The M2 programs have
-not been run yet.
+[feasibility report](../../Documentation/M1-AUDIO-ROUTING-FEASIBILITY.md). Those of M2 are in the
+[proof results](../../Documentation/M2-AUDIO-ENGINE.md).
 
 It installs nothing, needs no administrator rights, records no audio and does not change the
 default output.
