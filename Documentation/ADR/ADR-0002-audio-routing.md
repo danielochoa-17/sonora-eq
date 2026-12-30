@@ -34,6 +34,6 @@ without installing anything. The evidence is in the
 - Users grant one permission and install no driver.
 - Sonora rebuilds its audio objects when the output changes.
 - Outputs that also have inputs need a reliable way to tell the tap stream from a microphone. The
-  experiment refuses those devices.
+  experiment refuses those devices by default. Its option to accept them is not proven.
 - The code in `Experiments/` is evidence. Production modules may reuse ideas from it, but must not
   depend on it.

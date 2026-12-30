@@ -50,7 +50,8 @@ session must keep capturing sound while the second one mutes. Use continuous sou
 second without it ends the run.
 
 `--play` waits until the second tap captures sound. `--play-early` waits only for its first
-callback, so the original could still be audible for a moment and sound doubled.
+callback, so the original could still be audible for a moment and sound doubled. The run ends if
+the second tap captures no sound in two seconds.
 
 `--rebuild` follows the default output. The original returns for two seconds between sessions.
 If the Mac sleeps during this run, wake it within a minute, because the launch script counts that

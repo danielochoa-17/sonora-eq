@@ -171,7 +171,7 @@ This plan covers the engine and the basic equalizer. The list below is the curre
 ### Dependencies / Assumptions
 
 - The owner is present for every run that mutes or plays audio, as in M1.
-- Assumption: the owner's AirPods are the 3rd generation. They remember buying them in 2021 or 2022.
+- Assumption: the owner's AirPods are the 3rd generation. The model was not checked.
 - Assumption: the M1 routing design works with Bluetooth. No test supports this yet. If it fails, the owner decides how to change the scope.
 - Assumption: macOS lowers playback quality on AirPods while their microphone is in use. The first Bluetooth test must confirm what changes.
 - M1 found that a missing permission produces silence without an error. Silence alone therefore does not prove that permission is missing.

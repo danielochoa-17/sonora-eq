@@ -19,6 +19,8 @@ final class ExperimentRun {
     private static let sleepAllowance = 100.0
 
     private let options: RunOptions
+    /// Lines about the end of an observation. Writing can block, so they wait for the release.
+    private var deferredLog: [String] = []
 
     init(options: RunOptions) {
         self.options = options
@@ -172,11 +174,17 @@ final class ExperimentRun {
         do {
             try session.muteOriginal()
             let confirmed = HostClock.now
+            // Peaks from before muting must not count as signal during it.
+            if let core = session.core { _ = SRCoreTakePeaks(core) }
             try session.play(.captured(gain: SessionDirector.boundedGain))
             var director = SessionDirector.boundedPlayback(seconds: options.seconds)
-            let observation = observe(
+            var observation = observe(
                 session, on: target, director: &director, deadline: deadline
             )
+            if let core = session.core, SRCoreReadStats(core).firstOutputTicks == 0,
+               observation.ending == .completed {
+                observation.ending = .inconclusive("nothing was played")
+            }
             return (observation, .live(requested: requested, confirmed: confirmed))
         } catch {
             return (Observation(ending: .inconclusive("\(error)")), nil)
@@ -467,6 +475,7 @@ final class ExperimentRun {
         var previous = SRCoreReadStats(core)
         var muterCallbacks = muter?.core.map { SRCoreReadStats($0).callbacks } ?? 0
         var capture = SustainedCapture()
+        var stall = BadStreak()
 
         while true {
             if director.instruction != instruction {
@@ -502,6 +511,10 @@ final class ExperimentRun {
             previous = stats
             var ending = early
                 ?? apply(director.update(time: now - start, levels: levels), to: session)
+            // While callbacks are stopped, Sonora can mute the original and play nothing.
+            if stall.add(isGood: levels.isContinuous), ending == nil || ending == .completed {
+                ending = .inconclusive("the callbacks stalled")
+            }
             if muter != nil {
                 let isTooLong = capture.add(input: levels.input, isContinuous: levels.isContinuous)
                 if SRCoreMuterLost(core) {
@@ -515,21 +528,24 @@ final class ExperimentRun {
             if ending != nil { SRCoreSetMode(core, .silent, 0) }
             if currentFormat != format {
                 format = currentFormat
-                log("target during: \(format)")
+                let line = "target during: \(format)"
+                if ending == nil { log(line) } else { deferredLog.append(line) }
             }
-            log("peaks: input \(peaks.input), output \(peaks.output), "
-                + "marker \(peaks.markerInInput)")
-            if let ending {
-                if muter != nil {
-                    log("readings with sound while muted: "
-                        + "\(capture.readingsWithSignal) of \(capture.readings)")
-                }
-                return Observation(
-                    ending: ending, highestInput: highestInput,
-                    processorShare: (processorSeconds() - processorStart)
-                        / (HostClock.now - start)
-                )
+            let reading = "peaks: input \(peaks.input), output \(peaks.output), "
+                + "marker \(peaks.markerInInput)"
+            guard let ending else {
+                log(reading)
+                continue
             }
+            deferredLog.append(reading)
+            if muter != nil {
+                deferredLog.append("readings with sound while muted: "
+                    + "\(capture.readingsWithSignal) of \(capture.readings)")
+            }
+            return Observation(
+                ending: ending, highestInput: highestInput,
+                processorShare: (processorSeconds() - processorStart) / (HostClock.now - start)
+            )
         }
     }
 
@@ -564,6 +580,7 @@ final class ExperimentRun {
         core: OpaquePointer,
         target: Target
     ) -> SessionObservation.Ending? {
+        // Disconnecting an output can appear as a layout fault, so a new session may work.
         if SRCoreStopRequested(core) { return .interrupted("layout fault in the callback") }
         do {
             let isAlive = try AudioProperty(
@@ -595,6 +612,11 @@ final class ExperimentRun {
         let current = SRCoreReadStats(core).callbacks
         guard current > callbacks else { return .interrupted("the second tap stalled") }
         callbacks = current
+        // Playback can start before the second tap captures sound, so that must follow soon.
+        if !muter.isMuting(accordingTo: .firstSignal),
+           HostClock.now - muter.startTime > Self.muteLimit {
+            return .inconclusive("the second tap captured no sound")
+        }
         return interruption(muter, core: core, target: target)
     }
 
@@ -655,6 +677,8 @@ final class ExperimentRun {
         _ session: AudioSession,
         _ observation: Observation
     ) -> SessionObservation.Ending {
+        deferredLog.forEach { log($0) }
+        deferredLog = []
         guard let core = session.core, let stopTime = session.stopTime else {
             log("measured: nothing, because the device did not stop")
             return .stopped("the device did not stop")

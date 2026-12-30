@@ -82,6 +82,9 @@ void SRCoreSetMode(SRCore *core, SRMode mode, float gain);
 /// If the last callback of `muter` is older than `maximumAge` seconds, or it had a layout fault,
 /// `core` stays silent from then on. `muter` must live as long as `core`.
 void SRCoreRequireMuter(SRCore *core, const SRCore *muter, double maximumAge);
+/// Whether a muter that last ran at host time `last` still counts as running at `now`.
+/// `maximumAge` is in host time units. At 0, or if it never ran, it does not.
+bool SRMuterIsRunning(uint64_t last, uint64_t now, uint64_t maximumAge);
 /// Whether `core` went silent because its muter stopped.
 bool SRCoreMuterLost(const SRCore *core);
 

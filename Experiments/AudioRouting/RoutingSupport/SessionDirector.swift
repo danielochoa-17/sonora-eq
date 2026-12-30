@@ -134,7 +134,7 @@ public struct SessionDirector {
             return elapsed >= seconds ? .end(.completed) : .play(.silent)
 
         case .confirming:
-            if holds(hasSignal, at: time) { return .end(.completed) }
+            if holds(hasSignal && levels.isContinuous, at: time) { return .end(.completed) }
             return elapsed >= Self.waitLimit
                 ? .end(.inconclusive("No sound was captured. The permission may be missing."))
                 : .play(.silent)

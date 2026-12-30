@@ -88,8 +88,8 @@ was paused.
 - **Stalled callbacks:** in the sleep attempt, one muting session ran only 259 callbacks in
   20.1 s, against about 1,890 in the others. For about 17 s Sonora muted the original and played
   nothing. The experiment still reported "passed", because signal had arrived at some point and no
-  discontinuity was counted. The display was off, and the player had probably paused. The engine must
-  detect stalled callbacks and release the session.
+  discontinuity was counted. The display was off, and the player had probably paused. The experiment
+  now ends a session after about 1 s of stalled callbacks. The engine must do the same.
 - **P10:** its time starts at the request to mute, and the P4 time starts at the device. They are
   not exactly comparable.
 

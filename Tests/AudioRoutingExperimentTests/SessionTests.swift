@@ -91,6 +91,24 @@ final class SessionDirectorTests: XCTestCase {
         }
     }
 
+    func testInterruptedCaptureDoesNotConfirm() {
+        let broken = Levels(input: 0.1, output: 0, markerInInput: 0, isContinuous: false)
+        var session = Simulation(.confirmThenMute, seconds: 10)
+        guard case .inconclusive = session.run({ _, _ in broken }) else {
+            return XCTFail("Expected inconclusive")
+        }
+    }
+
+    func testBadStreakEndsOnlyAfterFiveInARow() {
+        var streak = BadStreak()
+        for _ in 0..<3 {
+            for _ in 0..<4 { XCTAssertFalse(streak.add(isGood: false)) }
+            XCTAssertFalse(streak.add(isGood: true))
+        }
+        for _ in 0..<4 { XCTAssertFalse(streak.add(isGood: false)) }
+        XCTAssertTrue(streak.add(isGood: false))
+    }
+
     func testShortSoundDoesNotConfirm() {
         var session = Simulation(.confirmThenMute, seconds: 10)
         var updates = 0

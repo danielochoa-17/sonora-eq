@@ -272,7 +272,8 @@ final class AudioSession {
             deviceInputStreams: try AudioSystem.streamCount(
                 of: target, scope: kAudioObjectPropertyScopeInput
             ),
-            deviceInputsDisabled: AggregateComposition.disablesInputs(
+            // Without the option, an output with inputs must be refused.
+            deviceInputsDisabled: try disablesDeviceInputs && AggregateComposition.disablesInputs(
                 try composition(of: device), outputUID: targetUID
             ),
             inputChannels: try channels(of: device, scope: kAudioObjectPropertyScopeInput),

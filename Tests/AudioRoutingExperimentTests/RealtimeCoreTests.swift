@@ -152,23 +152,31 @@ final class RealtimeCoreTests: XCTestCase {
         )
     }
 
-    func testPlaysOnlyWhileTheMuterRuns() throws {
+    func testMuterStopsCountingAfterItsMaximumAge() {
+        XCTAssertTrue(SRMuterIsRunning(100, 110, 10))
+        XCTAssertFalse(SRMuterIsRunning(100, 111, 10))
+        XCTAssertTrue(SRMuterIsRunning(100, 90, 10), "Its thread can read a later time")
+        XCTAssertFalse(SRMuterIsRunning(0, 5, 10), "It never ran")
+        XCTAssertFalse(SRMuterIsRunning(100, 100, 0))
+    }
+
+    func testPlaybackDoesNotResumeAfterLosingTheMuter() throws {
         let block = [Buffer(2, stereo)]
         let player = try Harness(Self.interleaved)
         let muter = try Harness(Self.interleaved)
-        SRCoreRequireMuter(player.core, muter.core, 0.05)
+        SRCoreRequireMuter(player.core, muter.core, 1)
         _ = muter.process(input: block)
         SRCoreSetMode(player.core, .play, 1)
         _ = player.process(input: block)
         XCTAssertGreaterThan(SRCoreTakePeaks(player.core).output, 0)
         XCTAssertFalse(SRCoreMuterLost(player.core))
 
-        Thread.sleep(forTimeInterval: 0.1)
+        SRCoreRequireMuter(player.core, muter.core, 0)
         _ = player.process(input: block)
         XCTAssertEqual(SRCoreTakePeaks(player.core).output, 0)
         XCTAssertTrue(SRCoreMuterLost(player.core))
 
-        // Playback must not resume by itself.
+        SRCoreRequireMuter(player.core, muter.core, 1)
         _ = muter.process(input: block)
         _ = player.process(input: block)
         XCTAssertEqual(SRCoreTakePeaks(player.core).output, 0)
@@ -180,7 +188,6 @@ final class RealtimeCoreTests: XCTestCase {
             let player = try Harness(Self.interleaved)
             let muter = try Harness(Self.interleaved)
             _ = muter.process(input: block)
-            Thread.sleep(forTimeInterval: 0.001)
             SRCoreRequireMuter(player.core, muter.core, age)
             SRCoreSetMode(player.core, .play, 1)
             _ = player.process(input: block)

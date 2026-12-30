@@ -253,6 +253,12 @@ static void normalizePhase(SRCore *core) {
     core->phaseSin /= length;
 }
 
+bool SRMuterIsRunning(uint64_t last, uint64_t now, uint64_t maximumAge) {
+    // The muter runs on another thread, so its time can be slightly later.
+    const uint64_t age = now > last ? now - last : 0;
+    return last != 0 && maximumAge > 0 && age <= maximumAge;
+}
+
 /// Returns whether captured audio may play. A lost muter is final, like a layout fault.
 static bool originalIsMuted(SRCore *core) {
     const SRCore *muter = atomic_load_explicit(&core->muter, memory_order_acquire);
@@ -263,11 +269,8 @@ static bool originalIsMuted(SRCore *core) {
         return false;
     }
     const uint64_t last = atomic_load_explicit(&muter->lastCallbackTicks, memory_order_acquire);
-    const uint64_t now = mach_absolute_time();
-    // The muter runs on another thread, so its time can be slightly later.
-    const uint64_t age = now > last ? now - last : 0;
-    if (last != 0
-        && age <= atomic_load_explicit(&core->muterMaximumAge, memory_order_relaxed)
+    const uint64_t maximumAge = atomic_load_explicit(&core->muterMaximumAge, memory_order_relaxed);
+    if (SRMuterIsRunning(last, mach_absolute_time(), maximumAge)
         && !atomic_load_explicit(&muter->stopRequested, memory_order_acquire)) {
         return true;
     }
