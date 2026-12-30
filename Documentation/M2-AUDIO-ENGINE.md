@@ -19,7 +19,7 @@ defines each case.
 | Item | Value |
 | --- | --- |
 | Date | 2026-12-30 |
-| Commit | `7cd7b0e` |
+| Commit | `7cd7b0e`. The second-tap runs used `4dbc1f7` |
 | Mac and system | Apple M3, macOS 27.2.1, SDK 27.0 |
 | Outputs | AirPods, built-in speakers and wired headphones, 48 kHz, stereo |
 | Other equalizers | eqMac application closed. Its driver was installed |
@@ -41,6 +41,22 @@ defines each case.
 | P8 Forced kill | SIGKILL about 5 s into playback. No process left, settings unchanged | The original returned at once | Passed |
 | P9 Repeated rebuild | 10 muting sessions in one process and 3 output changes. Signal in every session, no failed release | Never silent, never doubled | Passed, except sleep |
 | P10 Live mute change | First output 343 ms after the request, with one discontinuity | Not reported | Slower than P4 |
+
+### Second tap
+
+The owner asked for a shorter gap than P4, so another way to mute was tried. The first session
+keeps capturing without muting. A second tap, on its own private device, mutes the original.
+Sonora plays only after the second tap captures sound. Both runs used the AirPods.
+
+| Run | Measured | Heard | Result |
+| --- | --- | --- | --- |
+| In silence | The first session captured sound in 40 of 40 readings while the second one muted. No discontinuities | Completely silent | Passed |
+| With playback | Sound in 49 of 49 readings, at half amplitude. No discontinuities. Settings unchanged | Not reported yet | Passed, listening pending |
+
+With playback, the second device ran its first callback after 54 ms and captured sound after
+214 ms. Sonora's first output came at 225 ms, so the measured interval is **not shorter than P4**.
+Playing from the first callback could shorten it, but only if the original is already muted then.
+That is not known. A forced kill with two taps has not been tried.
 
 ### Silent interval by output
 
