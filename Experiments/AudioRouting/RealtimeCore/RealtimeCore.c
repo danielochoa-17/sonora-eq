@@ -25,6 +25,8 @@ struct SRCore {
     // Written by the control thread, read by the callback.
     _Atomic uint32_t mode;
     _Atomic float gain;
+    const SRCore *_Atomic muter;
+    _Atomic uint64_t muterMaximumAge;
 
     // Written by the callback, read by the control thread.
     _Atomic uint64_t callbacks;
@@ -38,6 +40,7 @@ struct SRCore {
     _Atomic uint64_t totalProcessingTicks;
     _Atomic uint64_t maxProcessingTicks;
     _Atomic uint64_t firstCallbackTicks;
+    _Atomic uint64_t lastCallbackTicks;
     _Atomic uint64_t firstSignalTicks;
     _Atomic uint64_t firstOutputTicks;
     _Atomic uint32_t minFrames;
@@ -46,6 +49,7 @@ struct SRCore {
     _Atomic float outputPeak;
     _Atomic float markerPeak;
     _Atomic bool stopRequested;
+    _Atomic bool muterLost;
 
     // Used only by the callback.
     Timeline inputTimeline;
@@ -89,6 +93,20 @@ void SRCoreSetMode(SRCore *core, SRMode mode, float gain) {
     const float safeGain = gain >= 1 ? 1 : (gain > 0 ? gain : 0);
     atomic_store(&core->gain, safeGain);
     atomic_store(&core->mode, mode);
+}
+
+void SRCoreRequireMuter(SRCore *core, const SRCore *muter, double maximumAge) {
+    mach_timebase_info_data_t timebase;
+    mach_timebase_info(&timebase);
+    const double ticksPerSecond = 1e9 * timebase.denom / timebase.numer;
+    // A NaN fails the comparison and becomes zero, which keeps the core silent.
+    const double safeAge = maximumAge > 0 ? fmin(maximumAge, 1) : 0;
+    atomic_store(&core->muterMaximumAge, (uint64_t)(safeAge * ticksPerSecond));
+    atomic_store(&core->muter, muter);
+}
+
+bool SRCoreMuterLost(const SRCore *core) {
+    return atomic_load(&core->muterLost);
 }
 
 bool SRCoreStopRequested(const SRCore *core) {
@@ -235,10 +253,32 @@ static void normalizePhase(SRCore *core) {
     core->phaseSin /= length;
 }
 
+/// Returns whether captured audio may play. A lost muter is final, like a layout fault.
+static bool originalIsMuted(SRCore *core) {
+    const SRCore *muter = atomic_load_explicit(&core->muter, memory_order_acquire);
+    if (muter == NULL) {
+        return true;
+    }
+    if (atomic_load_explicit(&core->muterLost, memory_order_relaxed)) {
+        return false;
+    }
+    const uint64_t last = atomic_load_explicit(&muter->lastCallbackTicks, memory_order_acquire);
+    const uint64_t now = mach_absolute_time();
+    // The muter runs on another thread, so its time can be slightly later.
+    const uint64_t age = now > last ? now - last : 0;
+    if (last != 0
+        && age <= atomic_load_explicit(&core->muterMaximumAge, memory_order_relaxed)
+        && !atomic_load_explicit(&muter->stopRequested, memory_order_acquire)) {
+        return true;
+    }
+    atomic_store_explicit(&core->muterLost, true, memory_order_release);
+    return false;
+}
+
 static void render(SRCore *core, uint64_t start, ChannelView inLeft, ChannelView inRight,
                    ChannelView outLeft, ChannelView outRight) {
     const SRMode mode = atomic_load_explicit(&core->mode, memory_order_acquire);
-    const float gain = mode == SRModePlay
+    const float gain = mode == SRModePlay && originalIsMuted(core)
         ? atomic_load_explicit(&core->gain, memory_order_relaxed) : 0;
     uint64_t rejected = 0;
     uint64_t clipped = 0;
@@ -267,7 +307,7 @@ static void render(SRCore *core, uint64_t start, ChannelView inLeft, ChannelView
         recordOnce(&core->firstSignalTicks, start);
     }
     if (outputPeak > 0) {
-        recordOnce(&core->firstOutputTicks, start);
+        recordOnce(&core->firstOutputTicks, mach_absolute_time());
     }
     if (rejected > 0) {
         add(&core->nonFiniteSamples, rejected);
@@ -300,6 +340,7 @@ OSStatus SRCoreIOProc(AudioObjectID device,
     const uint64_t start = mach_absolute_time();
     SRCore *core = clientData;
     recordOnce(&core->firstCallbackTicks, start);
+    atomic_store_explicit(&core->lastCallbackTicks, start, memory_order_release);
     silence(output);
     // A fault is final, so playback cannot resume before the control thread reacts.
     if (atomic_load_explicit(&core->stopRequested, memory_order_relaxed)) {

@@ -14,8 +14,6 @@ final class ExperimentRun {
     /// Longest wait for the second tap to capture sound.
     private static let muteLimit = 2.0
     private static let mutePollInterval = 0.001
-    /// Several callbacks at every supported buffer size.
-    private static let silenceTime = 0.05
 
     /// The launch script counts time while the Mac sleeps, and the internal deadline does not.
     private static let sleepAllowance = 100.0
@@ -128,20 +126,19 @@ final class ExperimentRun {
         )
         var observation = observe(session, on: target, director: &director, deadline: deadline)
         var transition: Transition?
-        var failures: [String] = []
         if observation.ending == .completed {
             switch options.program {
             case .liveMute:
                 (observation, transition) = muteAndPlay(session, on: target, deadline: deadline)
             case .secondTap(let plays):
-                (observation, transition, failures) = muteWithSecondTap(
+                (observation, transition) = muteWithSecondTap(
                     session, plays: plays, on: target, deadline: deadline
                 )
             default: break
             }
         }
         deadline.reset(to: Self.releaseLimit)
-        failures += session.release().map { "\($0)" }
+        let failures = session.release()
         failures.forEach { log("cleanup failed: \($0)") }
 
         let ending = report(session, observation)
@@ -188,24 +185,22 @@ final class ExperimentRun {
 
     /// Mutes the original with a second session, so that `session` never stops capturing.
     ///
-    /// Sonora is audible only while the second session mutes. An error leaves a gap, not a copy.
+    /// Sonora's callback goes silent if the second one stops, so an error leaves a gap.
     private func muteWithSecondTap(
         _ session: AudioSession,
         plays: Bool,
         on target: Target,
         deadline: Deadline
-    ) -> (Observation, Transition?, failures: [String]) {
+    ) -> (Observation, Transition?) {
         deadline.reset(to: SessionSequenceLimits.opening + Self.releaseLimit)
         let muter: AudioSession
         do {
             muter = try openSession(on: target, tapMode: .mutedWhenTapped, deadline: deadline)
         } catch let error as SessionOpeningError {
-            return (
-                Observation(ending: .inconclusive("\(error.underlying)")), nil,
-                error.cleanupFailures
-            )
+            endProcess(ifFailed: error.cleanupFailures)
+            return (Observation(ending: .inconclusive("\(error.underlying)")), nil)
         } catch {
-            return (Observation(ending: .inconclusive("\(error)")), nil, [])
+            return (Observation(ending: .inconclusive("\(error)")), nil)
         }
 
         let limit = HostClock.now + Self.muteLimit
@@ -213,27 +208,37 @@ final class ExperimentRun {
             Thread.sleep(forTimeInterval: Self.mutePollInterval)
         }
         var observation: Observation
-        if muter.isMuting {
+        if let ending = stopped(by: deadline) {
+            observation = Observation(ending: ending)
+        } else if muter.isMuting, HostClock.now < limit {
             observation = playWhileMuted(
                 session, by: muter, plays: plays, on: target, deadline: deadline
             )
         } else {
-            observation = Observation(
-                ending: stopped(by: deadline) ?? .inconclusive("the second tap captured no sound")
-            )
+            observation = Observation(ending: .inconclusive("the second tap captured no sound"))
         }
 
         deadline.reset(to: Self.releaseLimit)
-        // Let the callback write silence before the original returns.
-        Thread.sleep(forTimeInterval: Self.silenceTime)
+        // Silence comes before the original returns.
+        if !session.confirmSilence() {
+            log("The first session did not confirm silence, so it is released first.")
+            endProcess(ifFailed: session.release().map { "\($0)" })
+        }
         let muterPeak = muter.core.map { SRCoreTakePeaks($0).input } ?? 0
-        let failures = muter.release().map { "second tap: \($0)" }
+        endProcess(ifFailed: muter.release().map { "second tap: \($0)" })
         log("second tap:")
         let muterEnding = report(
             muter, Observation(ending: .completed, highestInput: muterPeak)
         )
         if observation.ending == .completed { observation.ending = muterEnding }
-        return (observation, .secondTap(muter: muter), failures)
+        return (observation, .secondTap(muter: muter))
+    }
+
+    /// The original may stay muted, and ending the process is the only way left to return it.
+    private func endProcess(ifFailed steps: [String]) {
+        guard !steps.isEmpty else { return }
+        log("cleanup failed: \(steps). The process ends now.\nresult: failed")
+        exit(1)
     }
 
     private func playWhileMuted(
@@ -259,9 +264,23 @@ final class ExperimentRun {
             }
             director = .boundedPlayback(seconds: options.seconds)
         }
-        return observe(
+        let before = session.core.map(SRCoreReadStats)
+        var observation = observe(
             session, on: target, director: &director, deadline: deadline, muter: muter
         )
+        if let before, let after = session.core.map(SRCoreReadStats) {
+            log("""
+                first session while muted:
+                  callbacks: \(after.callbacks - before.callbacks)
+                  discontinuities: \
+                input \(after.inputDiscontinuities - before.inputDiscontinuities), \
+                output \(after.outputDiscontinuities - before.outputDiscontinuities)
+                """)
+            if plays, after.firstOutputTicks == 0, observation.ending == .completed {
+                observation.ending = .inconclusive("nothing was played")
+            }
+        }
+        return observation
     }
 
     // MARK: - Several sessions
@@ -362,11 +381,7 @@ final class ExperimentRun {
             }
         )
         let ending = sequence.run(mutingSessions: mutingSessions)
-        if case .releaseFailed(let steps) = ending {
-            // Ending the process is the only way left to give the original sound back.
-            log("cleanup failed: \(steps). The process ends now.\nresult: failed")
-            exit(1)
-        }
+        if case .releaseFailed(let steps) = ending { endProcess(ifFailed: steps) }
         reportSteps()
         log("exit reason: \(ending)")
         if hasContradiction { log("A completed session had a fault or no signal.") }
@@ -419,7 +434,7 @@ final class ExperimentRun {
         var ending: SessionObservation.Ending
         var highestInput: Float = 0
         /// Processor time divided by observed time.
-        var processorShare = 0.0
+        var processorShare: Double?
 
         var hasSignal: Bool { highestInput >= SelfCaptureCheck.signalThreshold }
     }
@@ -442,7 +457,8 @@ final class ExperimentRun {
         var instruction = ""
         var format = ""
         var previous = SRCoreReadStats(core)
-        var muterCallbacks: UInt64 = 0
+        var muterCallbacks = muter?.core.map { SRCoreReadStats($0).callbacks } ?? 0
+        var capture = SustainedCapture()
 
         while true {
             if director.instruction != instruction {
@@ -454,10 +470,10 @@ final class ExperimentRun {
             // These reads can block, so they come before the levels that drive the next decision.
             // A stop request is checked on both sides of them.
             let early = stopped(by: deadline)
-                ?? interruption(session, core: core, target: target)
                 ?? muter.flatMap {
                     muterInterruption($0, target: target, callbacks: &muterCallbacks)
                 }
+                ?? interruption(session, core: core, target: target)
                 ?? sleepInterruption(since: sleptBefore)
                 ?? stopped(by: deadline)
             // Playback must stop before anything else that could block.
@@ -476,8 +492,17 @@ final class ExperimentRun {
                 )
             )
             previous = stats
-            let ending = early
+            var ending = early
                 ?? apply(director.update(time: now - start, levels: levels), to: session)
+            if muter != nil {
+                let isTooLong = capture.add(input: levels.input, isContinuous: levels.isContinuous)
+                if SRCoreMuterLost(core) {
+                    ending = .interrupted("the second tap stopped, so playback stopped")
+                } else if isTooLong || (ending == .completed && !capture.isCapturing) {
+                    ending = ending.flatMap { $0 == .completed ? nil : $0 }
+                        ?? .inconclusive("the first session stopped capturing sound")
+                }
+            }
             // Writing can block, so silence and decisions come before the log.
             if ending != nil { SRCoreSetMode(core, .silent, 0) }
             if currentFormat != format {
@@ -487,6 +512,10 @@ final class ExperimentRun {
             log("peaks: input \(peaks.input), output \(peaks.output), "
                 + "marker \(peaks.markerInInput)")
             if let ending {
+                if muter != nil {
+                    log("readings with sound while muted: "
+                        + "\(capture.readingsWithSignal) of \(capture.readings)")
+                }
                 return Observation(
                     ending: ending, highestInput: highestInput,
                     processorShare: (processorSeconds() - processorStart)
@@ -641,7 +670,7 @@ final class ExperimentRun {
               seconds in callback: average \(text(run.averageProcessing)), \
             maximum \(run.processingMaximum)
               highest input: \(observation.highestInput)
-              process CPU: \(100 * observation.processorShare)% of one core
+              process CPU, % of one core: \(text(observation.processorShare.map { 100 * $0 }))
               discontinuities: input \(stats.inputDiscontinuities), \
             output \(stats.outputDiscontinuities)
               overloads: \(stats.overloads), layout faults: \(stats.layoutFaults), \

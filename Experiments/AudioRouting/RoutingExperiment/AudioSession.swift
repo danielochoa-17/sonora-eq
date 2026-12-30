@@ -35,6 +35,9 @@ struct SessionConfiguration {
 @MainActor
 final class AudioSession {
     private static let streamWaitSeconds = 2.0
+    /// Several callbacks at the usual buffer sizes. The longest time that both sounds can overlap.
+    private static let muterMaximumAge = 0.1
+    private static let silenceWaitSeconds = 0.25
 
     /// Never freed. If removing the callback fails, Core Audio could still use it, and the
     /// process ends soon after the session.
@@ -96,7 +99,8 @@ final class AudioSession {
 
     /// Whether the original is muted because this session reads its tap.
     ///
-    /// Captured signal shows that the tap is read. Nothing reports the muting itself.
+    /// Captured signal shows that the tap was read. Nothing reports the muting itself, and this
+    /// does not notice a session that stalls later. The callback does.
     var isMuting: Bool {
         guard tapMode == .mutedWhenTapped, stopTime == nil, let core else { return false }
         return SRCoreReadStats(core).firstSignalTicks != 0 && !SRCoreStopRequested(core)
@@ -105,6 +109,24 @@ final class AudioSession {
     /// Lets this session play while `muter` mutes the original.
     func rely(on muter: AudioSession) {
         self.muter = muter
+        guard let core, let muterCore = muter.core else { return }
+        SRCoreRequireMuter(core, muterCore, Self.muterMaximumAge)
+    }
+
+    /// Goes silent, and waits until the callback has written silence.
+    ///
+    /// - Returns: Whether that was observed.
+    func confirmSilence() -> Bool {
+        guard let core else { return true }
+        SRCoreSetMode(core, .silent, 0)
+        // The first callback to finish may have started before the change.
+        let needed = SRCoreReadStats(core).callbacks + 2
+        let limit = HostClock.now + Self.silenceWaitSeconds
+        while SRCoreReadStats(core).callbacks < needed {
+            guard HostClock.now < limit else { return false }
+            Thread.sleep(forTimeInterval: 0.001)
+        }
+        return true
     }
 
     /// Makes the running tap mute the original, and reads the setting back.

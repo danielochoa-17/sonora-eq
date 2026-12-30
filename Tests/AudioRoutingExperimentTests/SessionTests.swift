@@ -331,3 +331,32 @@ private struct Simulation {
         return nil
     }
 }
+
+final class SustainedCaptureTests: XCTestCase {
+    func testOneReadingWithSoundIsNotEnough() {
+        var capture = SustainedCapture()
+        XCTAssertFalse(capture.isCapturing)
+        XCTAssertFalse(capture.add(input: 0.5, isContinuous: true))
+        for _ in 0..<4 { XCTAssertFalse(capture.add(input: 0, isContinuous: true)) }
+        XCTAssertFalse(capture.isCapturing)
+        XCTAssertTrue(capture.add(input: 0, isContinuous: true))
+    }
+
+    func testShortPauseIsAccepted() {
+        var capture = SustainedCapture()
+        for input: Float in [0.5, 0, 0, 0.5] {
+            XCTAssertFalse(capture.add(input: input, isContinuous: true))
+        }
+        XCTAssertTrue(capture.isCapturing)
+        XCTAssertEqual(capture.readings, 4)
+        XCTAssertEqual(capture.readingsWithSignal, 2)
+    }
+
+    func testStalledOrInvalidCaptureIsAGap() {
+        for (input, isContinuous) in [(Float(0.5), false), (.nan, true)] {
+            var capture = SustainedCapture()
+            for _ in 0..<4 { XCTAssertFalse(capture.add(input: input, isContinuous: isContinuous)) }
+            XCTAssertTrue(capture.add(input: input, isContinuous: isContinuous))
+        }
+    }
+}

@@ -45,7 +45,8 @@ not add up to more than the original level.
 
 `--second-tap` keeps the first session running and only adds a second one that mutes. It asks
 whether that shortens the gap, and is not proven yet. Run it without `--play` first: the first
-session must keep capturing sound while the second one mutes.
+session must keep capturing sound while the second one mutes. Use continuous sound, because one
+second without it ends the run.
 
 `--rebuild` follows the default output. The original returns for two seconds between sessions.
 If the Mac sleeps during this run, wake it within a minute, because the launch script counts that

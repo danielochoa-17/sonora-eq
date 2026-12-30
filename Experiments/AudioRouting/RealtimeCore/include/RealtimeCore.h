@@ -49,7 +49,7 @@ typedef struct {
     uint64_t firstCallbackTicks;
     /// Host time at the start of the callback that first captured signal, or 0.
     uint64_t firstSignalTicks;
-    /// Host time at the start of the callback that first wrote a nonzero sample, or 0.
+    /// Host time just after the first nonzero sample was written, or 0.
     uint64_t firstOutputTicks;
     uint32_t minFramesPerCallback;
     uint32_t maxFramesPerCallback;
@@ -77,6 +77,14 @@ void SRCoreDestroy(SRCore *core);
 
 /// Gain is clamped to 0...1, so the experiment can never raise the level.
 void SRCoreSetMode(SRCore *core, SRMode mode, float gain);
+/// Lets `core` play captured audio only while `muter` keeps running. Call before playing.
+///
+/// If the last callback of `muter` is older than `maximumAge` seconds, or it had a layout fault,
+/// `core` stays silent from then on. `muter` must live as long as `core`.
+void SRCoreRequireMuter(SRCore *core, const SRCore *muter, double maximumAge);
+/// Whether `core` went silent because its muter stopped.
+bool SRCoreMuterLost(const SRCore *core);
+
 bool SRCoreStopRequested(const SRCore *core);
 SRStats SRCoreReadStats(const SRCore *core);
 SRPeaks SRCoreTakePeaks(SRCore *core);

@@ -7,7 +7,8 @@ These supervised runs asked whether the routing design from
 muting the Mac when it has no permission. The [plan](plans/2026-12-29-1819-feat-audio-engine-equalizer-plan.md)
 defines each case.
 
-- On one Mac, the M1 path worked on one pair of AirPods without lowering their quality.
+- On one Mac, the M1 path worked on one pair of AirPods. Their rate and channels
+  did not change, and the owner heard no loss of quality.
 - Without permission, an unmuted session left the original audible, and one call returned an error.
 - One process followed the default output across AirPods, speakers and wired headphones.
 - Sleep is **not verified**. The Mac did not fully sleep.
@@ -65,6 +66,11 @@ was paused.
   before it muted anything.
 - **P9 device list:** one read failed while the previous private device was disappearing. The
   experiment read it again and continued.
+- **Stalled callbacks:** in the sleep attempt, one muting session ran only 259 callbacks in
+  20.1 s, against about 1,890 in the others. For about 17 s Sonora muted the original and played
+  nothing. The experiment still reported "passed", because signal had arrived at some point and no
+  discontinuity was counted. The display was off, and the player had probably paused. The engine must
+  detect stalled callbacks and release the session.
 - **P10:** its time starts at the request to mute, and the P4 time starts at the device. They are
   not exactly comparable.
 
@@ -72,7 +78,7 @@ was paused.
 
 | Case | Reason |
 | --- | --- |
-| Sleep and wake | Another app kept the Mac awake on power. The log shows only "DarkWake" for 19 s, and the run detected no sleep. The final session of M2 (S10) must cover it |
+| Sleep and wake | Another app kept the Mac awake on power. The log shows only "DarkWake" for 19 s, and the run detected no sleep. See the note on stalled callbacks. The final session of M2 (S10) must cover it |
 | P6 in a call, dictating, or with eqMac open | Only one recording app was tried |
 | P7 in a real call | Same reason |
 | P10 forced kill | Not run, because P10 was not faster |

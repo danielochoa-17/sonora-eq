@@ -152,6 +152,60 @@ final class RealtimeCoreTests: XCTestCase {
         )
     }
 
+    func testPlaysOnlyWhileTheMuterRuns() throws {
+        let block = [Buffer(2, stereo)]
+        let player = try Harness(Self.interleaved)
+        let muter = try Harness(Self.interleaved)
+        SRCoreRequireMuter(player.core, muter.core, 0.05)
+        _ = muter.process(input: block)
+        SRCoreSetMode(player.core, .play, 1)
+        _ = player.process(input: block)
+        XCTAssertGreaterThan(SRCoreTakePeaks(player.core).output, 0)
+        XCTAssertFalse(SRCoreMuterLost(player.core))
+
+        Thread.sleep(forTimeInterval: 0.1)
+        _ = player.process(input: block)
+        XCTAssertEqual(SRCoreTakePeaks(player.core).output, 0)
+        XCTAssertTrue(SRCoreMuterLost(player.core))
+
+        // Playback must not resume by itself.
+        _ = muter.process(input: block)
+        _ = player.process(input: block)
+        XCTAssertEqual(SRCoreTakePeaks(player.core).output, 0)
+    }
+
+    func testStaysSilentWithoutAUsableMuter() throws {
+        let block = [Buffer(2, stereo)]
+        for age in [0, -1, Double.nan] {
+            let player = try Harness(Self.interleaved)
+            let muter = try Harness(Self.interleaved)
+            _ = muter.process(input: block)
+            Thread.sleep(forTimeInterval: 0.001)
+            SRCoreRequireMuter(player.core, muter.core, age)
+            SRCoreSetMode(player.core, .play, 1)
+            _ = player.process(input: block)
+            XCTAssertEqual(SRCoreTakePeaks(player.core).output, 0)
+        }
+        // This muter never ran.
+        let player = try Harness(Self.interleaved)
+        let muter = try Harness(Self.interleaved)
+        SRCoreRequireMuter(player.core, muter.core, 1)
+        SRCoreSetMode(player.core, .play, 1)
+        _ = player.process(input: block)
+        XCTAssertEqual(SRCoreTakePeaks(player.core).output, 0)
+    }
+
+    func testLayoutFaultInTheMuterStopsPlayback() throws {
+        let player = try Harness(Self.interleaved)
+        let muter = try Harness(Self.interleaved)
+        _ = muter.process(input: [])
+        XCTAssertTrue(SRCoreStopRequested(muter.core))
+        SRCoreRequireMuter(player.core, muter.core, 1)
+        SRCoreSetMode(player.core, .play, 1)
+        _ = player.process(input: [Buffer(2, stereo)])
+        XCTAssertEqual(SRCoreTakePeaks(player.core).output, 0)
+    }
+
     func testMissingTimestampsCountAsGaps() throws {
         let harness = try Harness(Self.interleaved)
         _ = harness.process(input: [.init(2, stereo)], inputTime: nil)
