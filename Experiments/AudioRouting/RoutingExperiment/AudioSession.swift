@@ -10,6 +10,8 @@ enum AudioSessionError: Error {
     case driftCompensationNotApplied
     case streamsNotReady
     case cancelled(String)
+    case playbackOverOriginal
+    case tapStillUnmuted
 }
 
 /// Identity and format of one stream, to detect a replacement with the same layout.
@@ -21,6 +23,14 @@ private struct StreamDescription: Equatable {
     let bytesPerFrame: UInt32
 }
 
+/// What a new session does with the original sound, the device inputs and captured audio.
+struct SessionConfiguration {
+    let tapMode: TapMode
+    let disablesDeviceInputs: Bool
+    /// Applies from the first callback.
+    var playback = SessionDirector.Playback.silent
+}
+
 /// A running tap, private aggregate device and callback.
 @MainActor
 final class AudioSession {
@@ -29,14 +39,19 @@ final class AudioSession {
     /// Never freed. If removing the callback fails, Core Audio could still use it, and the
     /// process ends soon after the session.
     private(set) var core: OpaquePointer?
+    /// `HostClock` time just before the device starts.
     private(set) var startTime = 0.0
     /// Set when the device stops.
     private(set) var stopTime: Double?
     private(set) var sampleRate = 0.0
+    private let disablesDeviceInputs: Bool
+    private var tapMode: TapMode
+    private var tap = AudioObjectID(kAudioObjectUnknown)
     private var cleanup = CleanupStack()
     private struct Approved {
         let device: AudioObjectID
         let target: AudioObjectID
+        let targetUID: String
         let layout: StreamLayout
         let streams: [StreamDescription]
     }
@@ -46,16 +61,55 @@ final class AudioSession {
     /// Creates and starts everything. If a step fails, the earlier steps are released.
     ///
     /// - Parameter cancellation: Checked just before audio starts. Returns why it must not.
+    /// - Throws: `SessionOpeningError`.
     init(
-        target: (id: AudioObjectID, device: OutputDevice),
+        target: (id: AudioObjectID, device: AudioDevice),
+        configuration: SessionConfiguration,
         cancellation: () throws -> String?
     ) throws {
+        tapMode = configuration.tapMode
+        disablesDeviceInputs = configuration.disablesDeviceInputs
         do {
-            try start(target, cancellation: cancellation)
+            try start(target, playback: configuration.playback, cancellation: cancellation)
         } catch {
-            for failure in release() { log("cleanup failed: \(failure)") }
-            throw error
+            throw SessionOpeningError(
+                underlying: error, cleanupFailures: release().map { "\($0)" }
+            )
         }
+    }
+
+    /// - Throws: `AudioSessionError.playbackOverOriginal` if the original sound is audible.
+    func play(_ playback: SessionDirector.Playback) throws {
+        guard let core else { return }
+        guard tapMode.allows(playback) else {
+            SRCoreSetMode(core, .silent, 0)
+            throw AudioSessionError.playbackOverOriginal
+        }
+        switch playback {
+        case .silent: SRCoreSetMode(core, .silent, 0)
+        case .marker: SRCoreSetMode(core, .marker, 0)
+        case .captured(let gain): SRCoreSetMode(core, .play, gain)
+        }
+    }
+
+    /// Makes the running tap mute the original, and reads the setting back.
+    func muteOriginal() throws {
+        let property = AudioProperty(tap, kAudioTapPropertyDescription)
+        let description = try property.tapDescription()
+        description.muteBehavior = .mutedWhenTapped
+        try CoreAudioError.check(property.write(description), "Muting the running tap")
+        guard try property.tapDescription().muteBehavior == .mutedWhenTapped else {
+            throw AudioSessionError.tapStillUnmuted
+        }
+        tapMode = .mutedWhenTapped
+    }
+
+    /// Writes the tap's own description back without changes.
+    ///
+    /// Whether the status depends on the capture permission is what the experiment asks.
+    func rewriteTapDescription() throws -> OSStatus {
+        let property = AudioProperty(tap, kAudioTapPropertyDescription)
+        return property.write(try property.tapDescription())
     }
 
     func release() -> [CleanupStack.Failure] {
@@ -66,21 +120,26 @@ final class AudioSession {
     func hasApprovedLayout() throws -> Bool {
         guard let approved else { return false }
         return try readStreams(of: approved.device) == approved.streams
-            && readLayout(of: approved.device, target: approved.target) == approved.layout
+            && readLayout(
+                of: approved.device, target: approved.target, targetUID: approved.targetUID
+            ) == approved.layout
     }
 
     private func start(
-        _ target: (id: AudioObjectID, device: OutputDevice),
+        _ target: (id: AudioObjectID, device: AudioDevice),
+        playback: SessionDirector.Playback,
         cancellation: () throws -> String?
     ) throws {
-        let tap = try createTap()
+        tap = try createTap()
         let tapUID = try AudioProperty(tap, kAudioTapPropertyUID).string()
         let device = try createAggregate(outputUID: target.device.uid, tapUID: tapUID)
-        let layout = try waitForStreams(of: device, target: target.id)
+        let layout = try waitForStreams(
+            of: device, target: target.id, targetUID: target.device.uid
+        )
         log("layout: \(layout)")
         let route = try layout.route()
         approved = Approved(
-            device: device, target: target.id, layout: layout,
+            device: device, target: target.id, targetUID: target.device.uid, layout: layout,
             streams: try readStreams(of: device)
         )
         try verifyClock(of: device, expected: target.device.uid, tapUID: tapUID)
@@ -92,6 +151,7 @@ final class AudioSession {
             throw AudioSessionError.callbackCoreUnavailable(sampleRate: sampleRate)
         }
         self.core = core
+        try play(playback)
         try startCallback(on: device, core: core, cancellation: cancellation)
     }
 
@@ -101,7 +161,10 @@ final class AudioSession {
         )
         description.name = "Sonora routing experiment"
         description.isPrivate = true
-        description.muteBehavior = .mutedWhenTapped
+        description.muteBehavior = switch tapMode {
+        case .unmuted: .unmuted
+        case .mutedWhenTapped: .mutedWhenTapped
+        }
         var tap = AudioObjectID(kAudioObjectUnknown)
         try CoreAudioError.check(
             AudioHardwareCreateProcessTap(description, &tap), "Creating the process tap"
@@ -113,13 +176,15 @@ final class AudioSession {
     }
 
     private func createAggregate(outputUID: String, tapUID: String) throws -> AudioObjectID {
+        var output: [String: Any] = [kAudioSubDeviceUIDKey: outputUID]
+        if disablesDeviceInputs { output[kAudioSubDeviceInputChannelsKey] = 0 }
         let composition: [String: Any] = [
             kAudioAggregateDeviceNameKey: "Sonora routing experiment",
-            kAudioAggregateDeviceUIDKey: "sonora.experiment.\(UUID().uuidString)",
+            kAudioAggregateDeviceUIDKey: AudioDevice.experimentUIDPrefix + UUID().uuidString,
             kAudioAggregateDeviceIsPrivateKey: 1,
             kAudioAggregateDeviceIsStackedKey: 0,
             kAudioAggregateDeviceMainSubDeviceKey: outputUID,
-            kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: outputUID]],
+            kAudioAggregateDeviceSubDeviceListKey: [output],
             kAudioAggregateDeviceTapListKey: [
                 [kAudioSubTapUIDKey: tapUID, kAudioSubTapDriftCompensationKey: 1],
             ],
@@ -141,11 +206,12 @@ final class AudioSession {
     /// The streams of a new aggregate device can take a moment to appear.
     private func waitForStreams(
         of device: AudioObjectID,
-        target: AudioObjectID
+        target: AudioObjectID,
+        targetUID: String
     ) throws -> StreamLayout {
         let limit = Date().addingTimeInterval(Self.streamWaitSeconds)
         while Date() < limit {
-            let layout = try readLayout(of: device, target: target)
+            let layout = try readLayout(of: device, target: target, targetUID: targetUID)
             if !layout.inputChannels.isEmpty, !layout.outputChannels.isEmpty {
                 return layout
             }
@@ -156,11 +222,15 @@ final class AudioSession {
 
     private func readLayout(
         of device: AudioObjectID,
-        target: AudioObjectID
+        target: AudioObjectID,
+        targetUID: String
     ) throws -> StreamLayout {
         StreamLayout(
             deviceInputStreams: try AudioSystem.streamCount(
                 of: target, scope: kAudioObjectPropertyScopeInput
+            ),
+            deviceInputsDisabled: AggregateComposition.disablesInputs(
+                try composition(of: device), outputUID: targetUID
             ),
             inputChannels: try channels(of: device, scope: kAudioObjectPropertyScopeInput),
             outputChannels: try channels(of: device, scope: kAudioObjectPropertyScopeOutput)
@@ -213,12 +283,15 @@ final class AudioSession {
             throw AudioSessionError.clockNotApplied(expected: expected, actual: actual)
         }
         // The sub-tap objects of a private device cannot be read, so use its composition.
-        let composition = try AudioProperty(
-            device, kAudioAggregateDevicePropertyComposition
-        ).dictionary()
-        guard AggregateComposition.compensatesDrift(composition, tapUID: tapUID) else {
+        guard AggregateComposition.compensatesDrift(
+            try composition(of: device), tapUID: tapUID
+        ) else {
             throw AudioSessionError.driftCompensationNotApplied
         }
+    }
+
+    private func composition(of device: AudioObjectID) throws -> [String: Any] {
+        try AudioProperty(device, kAudioAggregateDevicePropertyComposition).dictionary()
     }
 
     private func startCallback(
@@ -241,13 +314,13 @@ final class AudioSession {
         }
         try observeOverloads(of: device, core: core)
         if let reason = try cancellation() { throw AudioSessionError.cancelled(reason) }
-        startTime = ProcessInfo.processInfo.systemUptime
+        startTime = HostClock.now
         try CoreAudioError.check(
             AudioDeviceStart(device, callback), "Starting the aggregate device"
         )
         cleanup.add("device") { [self] in
             try CoreAudioError.check(AudioDeviceStop(device, callback), "Stopping the device")
-            stopTime = ProcessInfo.processInfo.systemUptime
+            stopTime = HostClock.now
         }
     }
 

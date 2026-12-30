@@ -45,6 +45,10 @@ typedef struct {
     uint64_t overloads;
     uint64_t totalProcessingTicks;
     uint64_t maxProcessingTicks;
+    /// Host time at the start of the callback that first captured signal, or 0.
+    uint64_t firstSignalTicks;
+    /// Host time at the start of the callback that first wrote a nonzero sample, or 0.
+    uint64_t firstOutputTicks;
     uint32_t minFramesPerCallback;
     uint32_t maxFramesPerCallback;
 } SRStats;
@@ -61,6 +65,8 @@ typedef struct SRCore SRCore;
 
 /// Linear amplitude of the emitted marker tone.
 extern const float SRMarkerAmplitude;
+/// Lowest linear amplitude that counts as captured signal.
+extern const float SRSignalThreshold;
 
 /// Returns NULL if the sample rate is unusable or memory is unavailable. Starts silent.
 SRCore *_Nullable SRCoreCreate(double sampleRate, SRRoute route);

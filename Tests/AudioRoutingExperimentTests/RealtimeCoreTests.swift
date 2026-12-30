@@ -125,6 +125,31 @@ final class RealtimeCoreTests: XCTestCase {
         XCTAssertEqual(stats.frames, 9)
     }
 
+    func testRecordsFirstSignalAndFirstOutputOnce() throws {
+        let harness = try Harness(Self.interleaved)
+        let block = [Buffer(2, stereo)]
+        _ = harness.process(input: [.init(2, silence(6))])
+        XCTAssertEqual(SRCoreReadStats(harness.core).firstSignalTicks, 0)
+
+        let start = mach_absolute_time()
+        _ = harness.process(input: block)
+        let signal = SRCoreReadStats(harness.core)
+        XCTAssertGreaterThanOrEqual(signal.firstSignalTicks, start)
+        XCTAssertEqual(signal.firstOutputTicks, 0)
+
+        SRCoreSetMode(harness.core, .play, 1)
+        _ = harness.process(input: block)
+        _ = harness.process(input: block)
+        let output = SRCoreReadStats(harness.core)
+        XCTAssertEqual(output.firstSignalTicks, signal.firstSignalTicks)
+        XCTAssertGreaterThan(output.firstOutputTicks, signal.firstSignalTicks)
+        XCTAssertLessThan(output.firstOutputTicks, mach_absolute_time())
+        _ = harness.process(input: block)
+        XCTAssertEqual(
+            SRCoreReadStats(harness.core).firstOutputTicks, output.firstOutputTicks
+        )
+    }
+
     func testMissingTimestampsCountAsGaps() throws {
         let harness = try Harness(Self.interleaved)
         _ = harness.process(input: [.init(2, stereo)], inputTime: nil)

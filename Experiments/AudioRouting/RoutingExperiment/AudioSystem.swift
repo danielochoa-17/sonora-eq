@@ -6,14 +6,75 @@ import RoutingSupport
 enum AudioSystem {
     private static let system = AudioObjectID(kAudioObjectSystemObject)
 
-    static func outputs() throws -> [(id: AudioObjectID, device: OutputDevice)] {
-        let owners = try deviceOwners()
-        return try AudioProperty(system, kAudioHardwarePropertyDevices).objects().compactMap { id in
-            guard try streamCount(of: id, scope: kAudioObjectPropertyScopeOutput) > 0 else {
-                return nil
-            }
-            return (id, try describe(id, owner: owners[id]))
+    static func outputs() throws -> [(id: AudioObjectID, device: AudioDevice)] {
+        try devices().filter {
+            try streamCount(of: $0.id, scope: kAudioObjectPropertyScopeOutput) > 0
         }
+    }
+
+    static func devices() throws -> [(id: AudioObjectID, device: AudioDevice)] {
+        let owners = try deviceOwners()
+        return try AudioProperty(system, kAudioHardwarePropertyDevices).objects().map {
+            ($0, try describe($0, owner: owners[$0]))
+        }
+    }
+
+    /// Sample rate and streams of a device, on one line.
+    static func format(of device: AudioObjectID) throws -> String {
+        let rate = try AudioProperty(
+            device, kAudioDevicePropertyNominalSampleRate
+        ).value(Float64(0))
+        let input = try streamFormats(of: device, scope: kAudioObjectPropertyScopeInput)
+        let output = try streamFormats(of: device, scope: kAudioObjectPropertyScopeOutput)
+        return "\(rate) Hz, input streams \(input), output streams \(output)"
+    }
+
+    private static func streamFormats(
+        of device: AudioObjectID,
+        scope: AudioObjectPropertyScope
+    ) throws -> [String] {
+        try AudioProperty(device, kAudioDevicePropertyStreams, scope: scope).objects().map {
+            // The physical format is closer to what the hardware receives.
+            let format = try AudioProperty($0, kAudioStreamPropertyPhysicalFormat)
+                .value(AudioStreamBasicDescription())
+            return "\(format.mChannelsPerFrame) ch, \(format.mBitsPerChannel) bit, "
+                + "\(format.mSampleRate) Hz"
+        }
+    }
+
+    /// Processes that Core Audio knows. One that ends while it is read is reported and skipped.
+    static func processes() throws -> [AudioProcess] {
+        let known = Dictionary(uniqueKeysWithValues: try devices().map { ($0.id, $0.device) })
+        return try AudioProperty(system, kAudioHardwarePropertyProcessObjectList).objects()
+            .compactMap { process in
+                do {
+                    return try describe(process: process, known: known)
+                } catch {
+                    log("process \(process) could not be read: \(error)")
+                    return nil
+                }
+            }
+    }
+
+    private static func describe(
+        process: AudioObjectID,
+        known: [AudioObjectID: AudioDevice]
+    ) throws -> AudioProcess {
+        func isSet(_ selector: AudioObjectPropertySelector) throws -> Bool {
+            try AudioProperty(process, selector).value(UInt32(0)) != 0
+        }
+        func devices(_ scope: AudioObjectPropertyScope) throws -> [AudioDevice?] {
+            try AudioProperty(process, kAudioProcessPropertyDevices, scope: scope).objects()
+                .map { known[$0] }
+        }
+        return AudioProcess(
+            pid: try AudioProperty(process, kAudioProcessPropertyPID).value(pid_t(0)),
+            bundleID: try AudioProperty(process, kAudioProcessPropertyBundleID).string(),
+            isRunningInput: try isSet(kAudioProcessPropertyIsRunningInput),
+            isRunningOutput: try isSet(kAudioProcessPropertyIsRunningOutput),
+            inputDevices: try devices(kAudioObjectPropertyScopeInput),
+            outputDevices: try devices(kAudioObjectPropertyScopeOutput)
+        )
     }
 
     /// Bundle ID of the plug-in that provides each device.
@@ -115,14 +176,14 @@ enum AudioSystem {
         try AudioProperty(device, kAudioDevicePropertyDeviceUID).string()
     }
 
-    private static func describe(_ id: AudioObjectID, owner: String?) throws -> OutputDevice {
+    private static func describe(_ id: AudioObjectID, owner: String?) throws -> AudioDevice {
         let transport = try AudioProperty(id, kAudioDevicePropertyTransportType).value(UInt32(0))
-        let kind: OutputDevice.Kind = switch transport {
+        let kind: AudioDevice.Kind = switch transport {
         case kAudioDeviceTransportTypeVirtual: .virtual
         case kAudioDeviceTransportTypeAggregate, kAudioDeviceTransportTypeAutoAggregate: .aggregate
         default: .hardware
         }
-        return OutputDevice(
+        return AudioDevice(
             uid: try uid(of: id),
             name: try AudioProperty(id, kAudioObjectPropertyName).string(),
             kind: kind,

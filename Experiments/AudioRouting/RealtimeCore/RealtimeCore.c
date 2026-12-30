@@ -10,6 +10,7 @@ _Static_assert(ATOMIC_LLONG_LOCK_FREE == 2, "64-bit atomics must be lock-free");
 _Static_assert(ATOMIC_INT_LOCK_FREE == 2, "32-bit atomics must be lock-free");
 
 const float SRMarkerAmplitude = 0.03f;
+const float SRSignalThreshold = 0.0005f;
 static const double kMarkerFrequency = 1000.0;
 static const double kMarkerWindowSeconds = 0.1;
 
@@ -36,6 +37,8 @@ struct SRCore {
     _Atomic uint64_t overloads;
     _Atomic uint64_t totalProcessingTicks;
     _Atomic uint64_t maxProcessingTicks;
+    _Atomic uint64_t firstSignalTicks;
+    _Atomic uint64_t firstOutputTicks;
     _Atomic uint32_t minFrames;
     _Atomic uint32_t maxFrames;
     _Atomic float inputPeak;
@@ -103,6 +106,8 @@ SRStats SRCoreReadStats(const SRCore *core) {
         .overloads = atomic_load(&core->overloads),
         .totalProcessingTicks = atomic_load(&core->totalProcessingTicks),
         .maxProcessingTicks = atomic_load(&core->maxProcessingTicks),
+        .firstSignalTicks = atomic_load(&core->firstSignalTicks),
+        .firstOutputTicks = atomic_load(&core->firstOutputTicks),
         .minFramesPerCallback = atomic_load(&core->minFrames),
         .maxFramesPerCallback = atomic_load(&core->maxFrames),
     };
@@ -125,6 +130,13 @@ static void add(_Atomic uint64_t *counter, uint64_t amount) {
 static void raisePeak(_Atomic float *peak, float value) {
     if (value > atomic_load_explicit(peak, memory_order_relaxed)) {
         atomic_store_explicit(peak, value, memory_order_relaxed);
+    }
+}
+
+static void recordOnce(_Atomic uint64_t *time, uint64_t ticks) {
+    // Only the callback writes, so a separate read and write cannot race.
+    if (atomic_load_explicit(time, memory_order_relaxed) == 0) {
+        atomic_store_explicit(time, ticks, memory_order_relaxed);
     }
 }
 
@@ -221,7 +233,7 @@ static void normalizePhase(SRCore *core) {
     core->phaseSin /= length;
 }
 
-static void render(SRCore *core, ChannelView inLeft, ChannelView inRight,
+static void render(SRCore *core, uint64_t start, ChannelView inLeft, ChannelView inRight,
                    ChannelView outLeft, ChannelView outRight) {
     const SRMode mode = atomic_load_explicit(&core->mode, memory_order_acquire);
     const float gain = mode == SRModePlay
@@ -249,6 +261,12 @@ static void render(SRCore *core, ChannelView inLeft, ChannelView inRight,
     normalizePhase(core);
     raisePeak(&core->inputPeak, inputPeak);
     raisePeak(&core->outputPeak, outputPeak);
+    if (inputPeak >= SRSignalThreshold) {
+        recordOnce(&core->firstSignalTicks, start);
+    }
+    if (outputPeak > 0) {
+        recordOnce(&core->firstOutputTicks, start);
+    }
     if (rejected > 0) {
         add(&core->nonFiniteSamples, rejected);
     }
@@ -299,7 +317,7 @@ OSStatus SRCoreIOProc(AudioObjectID device,
     if (usable) {
         track(&core->inputTimeline, inputTime, inLeft.frames, &core->inputDiscontinuities);
         track(&core->outputTimeline, outputTime, outLeft.frames, &core->outputDiscontinuities);
-        render(core, inLeft, inRight, outLeft, outRight);
+        render(core, start, inLeft, inRight, outLeft, outRight);
         recordFrames(core, outLeft.frames);
     } else {
         add(&core->layoutFaults, 1);

@@ -12,103 +12,288 @@ final class ExperimentRun {
     /// Destruction of an aggregate device is asynchronous.
     private static let settleLimit = 3.0
 
+    /// The launch script counts time while the Mac sleeps, and the internal deadline does not.
+    private static let sleepAllowance = 100.0
+
     private let options: RunOptions
-    private var director: SessionDirector
 
     init(options: RunOptions) {
         self.options = options
-        director = SessionDirector(
-            program: options.program, seconds: options.seconds,
-            isCoexisting: options.output.allowsCoexistence
-        )
     }
 
     /// Seconds after which the launch script may assume that the internal deadline failed.
     var externalLimit: Double {
-        let run = SessionDirector.longestDuration(
-            program: options.program, seconds: options.seconds
-        )
-        return Self.startupLimit + run + 3 * Self.releaseLimit
+        let fixed = Self.startupLimit + longestRun + 3 * Self.releaseLimit
+        guard case .rebuild = options.program else { return fixed }
+        return fixed + Self.sleepAllowance
+    }
+
+    private var longestRun: Double {
+        SessionDirector.longestDuration(program: options.program, seconds: options.seconds)
+    }
+
+    private struct Target {
+        let id: AudioObjectID
+        let device: AudioDevice
+        /// Differs from the target only in a coexistence run.
+        let defaultUID: String
     }
 
     /// Returns whether the run completed with captured signal and unchanged audio settings.
     func perform() throws -> Bool {
         let deadline = Deadline(seconds: Self.startupLimit, graceSeconds: Self.releaseLimit)
-
         let before = try AudioSystem.state()
+        let target = try approvedTarget(options.output)
+        log("target: \(target.device.name) [\(target.device.uid)]")
+        logFormat(of: target, "before")
+
+        let isComplete: Bool
+        switch options.program {
+        case .silent, .selfCapture, .playback, .unmuted, .liveMute:
+            isComplete = try performSession(on: target, deadline: deadline)
+        case .confirmThenMute:
+            isComplete = performSequence(mutingSessions: 1, deadline: deadline)
+        case .rebuild(let count):
+            isComplete = performSequence(mutingSessions: count, deadline: deadline)
+        }
+        deadline.reset(to: Self.releaseLimit)
+        logFormat(of: target, "after")
+        let isUnchanged = try reportChanges(since: before)
+        if case .rebuild = options.program {
+            // The operator switches outputs during this run, so changes are expected.
+            return isComplete
+        }
+        return isComplete && isUnchanged
+    }
+
+    private func approvedTarget(_ policy: OutputPolicy) throws -> Target {
         let outputs = try AudioSystem.outputs()
-        let approved = try options.output.approvedTarget(
-            among: outputs.map(\.device), defaultUID: before.settings["default output"] ?? ""
+        let defaultUID = try AudioSystem.defaultOutputUID()
+        let approved = try policy.approvedTarget(
+            among: outputs.map(\.device), defaultUID: defaultUID
         )
-        guard let target = outputs.first(where: { $0.device == approved }) else {
+        guard let output = outputs.first(where: { $0.device == approved }) else {
             throw OutputPolicyError.targetNotFound(uid: approved.uid)
         }
-        log("target: \(approved.name) [\(approved.uid)]")
+        return Target(id: output.id, device: output.device, defaultUID: defaultUID)
+    }
 
+    private func openSession(
+        on target: Target,
+        tapMode: TapMode,
+        playback: SessionDirector.Playback = .silent,
+        deadline: Deadline
+    ) throws -> AudioSession {
+        try AudioSession(
+            target: (target.id, target.device),
+            configuration: SessionConfiguration(
+                tapMode: tapMode, disablesDeviceInputs: options.disablesDeviceInputs,
+                playback: playback
+            )
+        ) {
+            // The signal is read last, because reading the output can block.
+            try changedDefaultOutput(from: target) ?? deadline.stopRequest
+        }
+    }
+
+    // MARK: - One session
+
+    private func performSession(on target: Target, deadline: Deadline) throws -> Bool {
         let session: AudioSession
         do {
-            session = try AudioSession(target: target) {
-                // The signal is read last, because reading the output can block.
-                try changedDefaultOutput(since: before) ?? deadline.stopRequest
-            }
-        } catch {
-            log("startup failed: \(error)")
-            _ = try reportChanges(since: before)
+            session = try openSession(
+                on: target, tapMode: options.program.firstTapMode, deadline: deadline
+            )
+        } catch let error as SessionOpeningError {
+            log("startup failed: \(error.underlying)")
+            error.cleanupFailures.forEach { log("cleanup failed: \($0)") }
             return false
         }
-        let limit = SessionDirector.longestDuration(
-            program: options.program, seconds: options.seconds
-        )
-        deadline.reset(to: limit + Self.releaseLimit)
+        deadline.reset(to: longestRun + Self.releaseLimit)
         if options.simulatesHang {
             log("Simulating a hang. The deadline should end this process.")
             while true { Thread.sleep(forTimeInterval: 1) }
         }
+        if case .unmuted(checksPermission: true) = options.program { checkPermission(session) }
 
-        var observation = observe(session, target: target.id, before: before, deadline: deadline)
+        var director = SessionDirector(
+            program: options.program, seconds: options.seconds,
+            isCoexisting: options.output.allowsCoexistence
+        )
+        var observation = observe(session, on: target, director: &director, deadline: deadline)
+        var transition: Transition?
+        if case .liveMute = options.program, observation.ending == .completed {
+            (observation, transition) = muteAndPlay(session, on: target, deadline: deadline)
+        }
         deadline.reset(to: Self.releaseLimit)
         let failures = session.release()
         failures.forEach { log("cleanup failed: \($0)") }
 
-        let outcome = report(
-            session, processorShare: observation.processorShare,
-            highestInput: observation.highestInput
-        )
-        if observation.isComplete, outcome != .signalCaptured {
-            observation.isComplete = false
-            observation.reason = "inconclusive: no sound was captured"
-        }
-        if observation.isComplete, session.core.map(SRCoreStopRequested) ?? true {
-            observation.isComplete = false
-            observation.reason = "layout fault in the callback"
-        }
-        log("exit reason: \(observation.reason)")
-        let isUnchanged = try reportChanges(since: before)
-        return observation.isComplete && failures.isEmpty && isUnchanged
+        let ending = report(session, observation)
+        if let transition { log(transition.description(of: session)) }
+        log("exit reason: \(ending.reason)")
+        return ending == .completed && failures.isEmpty
     }
 
+    /// Records whether writing to the tap reveals a missing permission. Apple documents no such use.
+    private func checkPermission(_ session: AudioSession) {
+        do {
+            log("tap description write status: \(try session.rewriteTapDescription())")
+        } catch {
+            log("tap description could not be read: \(error)")
+        }
+    }
+
+    private func muteAndPlay(
+        _ session: AudioSession,
+        on target: Target,
+        deadline: Deadline
+    ) -> (Observation, Transition?) {
+        if let core = session.core,
+           let ending = interruption(session, core: core, target: target)
+            ?? stopped(by: deadline) {
+            return (Observation(ending: ending), nil)
+        }
+        let requested = HostClock.now
+        do {
+            try session.muteOriginal()
+            let confirmed = HostClock.now
+            try session.play(.captured(gain: SessionDirector.boundedGain))
+            var director = SessionDirector.boundedPlayback(seconds: options.seconds)
+            let observation = observe(
+                session, on: target, director: &director, deadline: deadline
+            )
+            return (observation, .live(requested: requested, confirmed: confirmed))
+        } catch {
+            return (Observation(ending: .inconclusive("\(error)")), nil)
+        }
+    }
+
+    // MARK: - Several sessions
+
+    /// One session of a sequence. Reports wait, so that writing them does not lengthen the gap.
+    private final class Step {
+        let session: AudioSession
+        let target: Target
+        /// When the previous session was released, for a muting session.
+        let previousRelease: Double?
+        var observation = Observation(ending: .inconclusive("not observed"))
+
+        init(session: AudioSession, target: Target, previousRelease: Double?) {
+            self.session = session
+            self.target = target
+            self.previousRelease = previousRelease
+        }
+    }
+
+    private func performSequence(mutingSessions: Int, deadline: Deadline) -> Bool {
+        let end = HostClock.now + longestRun + Self.releaseLimit
+        func resumeDeadline() { deadline.reset(to: end - HostClock.now) }
+        resumeDeadline()
+
+        var unreported: [Step] = []
+        var lastRelease: Double?
+        func reportSteps() {
+            for step in unreported {
+                _ = report(step.session, step.observation)
+                if let release = step.previousRelease {
+                    log(Transition.rebuild(released: release).description(of: step.session))
+                }
+            }
+            unreported = []
+        }
+
+        let sequence = SessionSequence<Step>(
+            open: { [self] mode in
+                let target = try nextTarget()
+                let session = try openSession(
+                    on: target, tapMode: mode,
+                    playback: mode == .unmuted
+                        ? .silent : .captured(gain: SessionDirector.boundedGain),
+                    deadline: deadline
+                )
+                return Step(session: session, target: target, previousRelease: lastRelease)
+            },
+            observe: { [self] step, mode in
+                var director = mode == .unmuted
+                    ? SessionDirector(
+                        program: options.program, seconds: options.seconds, isCoexisting: false
+                    )
+                    : .boundedPlayback(seconds: options.seconds)
+                step.observation = observe(
+                    step.session, on: step.target, director: &director, deadline: deadline
+                )
+                return SessionObservation(
+                    ending: step.observation.ending, hasSignal: step.observation.hasSignal
+                )
+            },
+            release: { step in
+                deadline.reset(to: Self.releaseLimit)
+                let failures = step.session.release().map { "\($0)" }
+                lastRelease = HostClock.now
+                unreported.append(step)
+                resumeDeadline()
+                return failures
+            },
+            pause: {
+                reportSteps()
+                log("Pause. The original sound should be audible.")
+                let resume = HostClock.now + SessionSequenceLimits.pause
+                while HostClock.now < resume {
+                    if let reason = deadline.stopRequest { return reason }
+                    Thread.sleep(forTimeInterval: Self.tick)
+                }
+                return nil
+            }
+        )
+        let ending = sequence.run(mutingSessions: mutingSessions)
+        if case .releaseFailed(let steps) = ending {
+            // Ending the process is the only way left to give the original sound back.
+            log("cleanup failed: \(steps). The process ends now.\nresult: failed")
+            exit(1)
+        }
+        reportSteps()
+        log("exit reason: \(ending)")
+        return ending == .completed
+    }
+
+    /// A repeated run follows the default output. Other runs stop if it changes.
+    private func nextTarget() throws -> Target {
+        guard case .rebuild = options.program else { return try approvedTarget(options.output) }
+        let target = try approvedTarget(
+            options.output.following(AudioSystem.defaultOutputUID())
+        )
+        log("target: \(target.device.name) [\(target.device.uid)]")
+        return target
+    }
+
+    // MARK: - Observation
+
     private struct Observation {
-        var reason: String
-        var isComplete: Bool
+        var ending: SessionObservation.Ending
         var highestInput: Float = 0
         /// Processor time divided by observed time.
         var processorShare = 0.0
+
+        var hasSignal: Bool { highestInput >= SelfCaptureCheck.signalThreshold }
     }
 
     private func observe(
         _ session: AudioSession,
-        target: AudioObjectID,
-        before: AudioState,
+        on target: Target,
+        director: inout SessionDirector,
         deadline: Deadline
     ) -> Observation {
         guard let core = session.core else {
-            return Observation(reason: "the session has no callback", isComplete: false)
+            return Observation(ending: .stopped("the session has no callback"))
         }
-        let start = ProcessInfo.processInfo.systemUptime
+        let start = HostClock.now
+        let sleptBefore = HostClock.slept
         let processorStart = processorSeconds()
         var previousTime = start
         var highestInput: Float = 0
         var instruction = ""
+        var format = ""
         var previous = SRCoreReadStats(core)
 
         while true {
@@ -121,12 +306,14 @@ final class ExperimentRun {
             // These reads can block, so they come before the levels that drive the next decision.
             // A stop request is checked on both sides of them.
             let early = stopped(by: deadline)
-                ?? interruption(session, core: core, target: target, before: before)
+                ?? interruption(session, core: core, target: target)
+                ?? sleepInterruption(since: sleptBefore)
                 ?? stopped(by: deadline)
+            let currentFormat = formatDescription(of: target)
             let stats = SRCoreReadStats(core)
             let peaks = SRCoreTakePeaks(core)
             highestInput = max(highestInput, peaks.input)
-            let now = ProcessInfo.processInfo.systemUptime
+            let now = HostClock.now
             let expectedFrames = (now - previousTime) * session.sampleRate
             previousTime = now
             let levels = SessionDirector.Levels(
@@ -137,19 +324,35 @@ final class ExperimentRun {
             )
             previous = stats
             let ending = early
-                ?? apply(director.update(time: now - start, levels: levels), to: core)
+                ?? apply(director.update(time: now - start, levels: levels), to: session)
             // Writing can block, so silence and decisions come before the log.
             if ending != nil { SRCoreSetMode(core, .silent, 0) }
+            if currentFormat != format {
+                format = currentFormat
+                log("target during: \(format)")
+            }
             log("peaks: input \(peaks.input), output \(peaks.output), "
                 + "marker \(peaks.markerInInput)")
             if let ending {
                 return Observation(
-                    reason: ending.reason, isComplete: ending.isComplete,
-                    highestInput: highestInput,
+                    ending: ending, highestInput: highestInput,
                     processorShare: (processorSeconds() - processorStart)
-                        / (ProcessInfo.processInfo.systemUptime - start)
+                        / (HostClock.now - start)
                 )
             }
+        }
+    }
+
+    private func logFormat(of target: Target, _ moment: String) {
+        log("target \(moment): \(formatDescription(of: target))")
+    }
+
+    /// A device that is being removed cannot be read. That is evidence too, not a failure.
+    private func formatDescription(of target: Target) -> String {
+        do {
+            return try AudioSystem.format(of: target.id)
+        } catch {
+            return "could not be read: \(error)"
         }
     }
 
@@ -165,53 +368,64 @@ final class ExperimentRun {
             && later.nonFiniteSamples == earlier.nonFiniteSamples
     }
 
-    /// Conditions that end a run early. They are read, not observed, so nothing needs removal.
+    /// Conditions that end a session early. They are read, not observed, so nothing needs removal.
     private func interruption(
         _ session: AudioSession,
         core: OpaquePointer,
-        target: AudioObjectID,
-        before: AudioState
-    ) -> (reason: String, isComplete: Bool)? {
-        if SRCoreStopRequested(core) { return ("layout fault in the callback", false) }
+        target: Target
+    ) -> SessionObservation.Ending? {
+        if SRCoreStopRequested(core) { return .interrupted("layout fault in the callback") }
         do {
-            let isAlive = try AudioProperty(target, kAudioDevicePropertyDeviceIsAlive).value(UInt32(0))
-            guard isAlive != 0 else { return ("the output was disconnected", false) }
+            let isAlive = try AudioProperty(
+                target.id, kAudioDevicePropertyDeviceIsAlive
+            ).value(UInt32(0))
+            guard isAlive != 0 else { return .interrupted("the output was disconnected") }
             let rate = try AudioProperty(
-                target, kAudioDevicePropertyNominalSampleRate
+                target.id, kAudioDevicePropertyNominalSampleRate
             ).value(Float64(0))
-            guard rate == session.sampleRate else { return ("the sample rate changed to \(rate) Hz", false) }
-            guard try session.hasApprovedLayout() else {
-                return ("the stream layout changed", false)
+            guard rate == session.sampleRate else {
+                return .interrupted("the sample rate changed to \(rate) Hz")
             }
-            return try changedDefaultOutput(since: before).map { (reason: $0, isComplete: false) }
+            guard try session.hasApprovedLayout() else {
+                return .interrupted("the stream layout changed")
+            }
+            return try changedDefaultOutput(from: target).map { .interrupted($0) }
         } catch {
-            return ("the output could not be read: \(error)", false)
+            return .interrupted("the output could not be read: \(error)")
         }
     }
 
-    private func stopped(by deadline: Deadline) -> (reason: String, isComplete: Bool)? {
-        deadline.stopRequest.map { (reason: $0, isComplete: false) }
+    private func sleepInterruption(since earlier: Double) -> SessionObservation.Ending? {
+        let slept = HostClock.slept - earlier
+        // The two clocks are read separately, so a tiny difference is not sleep.
+        return slept > 1 ? .interrupted("the Mac slept for \(slept) seconds") : nil
     }
 
-    private func changedDefaultOutput(since before: AudioState) throws -> String? {
+    private func stopped(by deadline: Deadline) -> SessionObservation.Ending? {
+        deadline.stopRequest.map { .stopped($0) }
+    }
+
+    private func changedDefaultOutput(from target: Target) throws -> String? {
         let current = try AudioSystem.defaultOutputUID()
-        return current == before.settings["default output"]
-            ? nil : "the default output changed to \(current)"
+        return current == target.defaultUID ? nil : "the default output changed to \(current)"
     }
 
     private func apply(
         _ decision: SessionDirector.Decision,
-        to core: OpaquePointer
-    ) -> (reason: String, isComplete: Bool)? {
+        to session: AudioSession
+    ) -> SessionObservation.Ending? {
         switch decision {
-        case .play(.silent): SRCoreSetMode(core, .silent, 0)
-        case .play(.marker): SRCoreSetMode(core, .marker, 0)
-        case .play(.captured(let gain)): SRCoreSetMode(core, .play, gain)
-        case .end(.completed): return ("completed", true)
-        case .end(.selfCaptured): return ("Sonora captured its own marker", false)
-        case .end(.inconclusive(let reason)): return ("inconclusive: \(reason)", false)
+        case .play(let playback):
+            do {
+                try session.play(playback)
+                return nil
+            } catch {
+                return .stopped("\(error)")
+            }
+        case .end(.completed): return .completed
+        case .end(.selfCaptured): return .stopped("Sonora captured its own marker")
+        case .end(.inconclusive(let reason)): return .inconclusive(reason)
         }
-        return nil
     }
 
     /// Compares the settings with those before the run. Returns whether they match.
@@ -232,25 +446,23 @@ final class ExperimentRun {
     }
 
     /// Call after releasing the session, when the counters no longer change.
+    ///
+    /// - Returns: The ending, corrected if the measurements contradict a completed run.
     private func report(
         _ session: AudioSession,
-        processorShare: Double,
-        highestInput: Float
-    ) -> RunMeasurements.Outcome {
+        _ observation: Observation
+    ) -> SessionObservation.Ending {
         guard let core = session.core, let stopTime = session.stopTime else {
             log("measured: nothing, because the device did not stop")
-            return .noCallbacks
+            return .stopped("the device did not stop")
         }
         let stats = SRCoreReadStats(core)
         let elapsed = stopTime - session.startTime
-        var timebase = mach_timebase_info_data_t()
-        mach_timebase_info(&timebase)
-        let secondsPerTick = Double(timebase.numer) / Double(timebase.denom) / 1e9
         let run = RunMeasurements(
             callbacks: stats.callbacks, frames: stats.frames, elapsed: elapsed,
-            processingTotal: Double(stats.totalProcessingTicks) * secondsPerTick,
-            processingMaximum: Double(stats.maxProcessingTicks) * secondsPerTick,
-            highestInputPeak: highestInput
+            processingTotal: HostClock.seconds(stats.totalProcessingTicks),
+            processingMaximum: HostClock.seconds(stats.maxProcessingTicks),
+            highestInputPeak: observation.highestInput
         )
         log("""
             measured:
@@ -262,14 +474,19 @@ final class ExperimentRun {
             \(stats.minFramesPerCallback) to \(stats.maxFramesPerCallback)
               seconds in callback: average \(text(run.averageProcessing)), \
             maximum \(run.processingMaximum)
-              highest input: \(highestInput)
-              process CPU: \(100 * processorShare)% of one core
+              highest input: \(observation.highestInput)
+              process CPU: \(100 * observation.processorShare)% of one core
               discontinuities: input \(stats.inputDiscontinuities), \
             output \(stats.outputDiscontinuities)
               overloads: \(stats.overloads), layout faults: \(stats.layoutFaults), \
             non-finite samples: \(stats.nonFiniteSamples), clipped: \(stats.clippedSamples)
             """)
-        return run.outcome
+        guard observation.ending == .completed else { return observation.ending }
+        guard run.outcome == .signalCaptured else {
+            return .inconclusive("no sound was captured")
+        }
+        return SRCoreStopRequested(core)
+            ? .interrupted("layout fault in the callback") : .completed
     }
 
     private func text(_ value: Double?) -> String {
@@ -278,5 +495,40 @@ final class ExperimentRun {
 
     private func processorSeconds() -> Double {
         Double(clock()) / Double(CLOCKS_PER_SEC)
+    }
+}
+
+/// How the original sound was replaced by Sonora's. Times come from `HostClock`.
+private enum Transition {
+    case rebuild(released: Double)
+    case live(requested: Double, confirmed: Double)
+
+    /// Call after releasing the session. Software times do not include the output's own delay.
+    @MainActor
+    func description(of session: AudioSession) -> String {
+        guard let stats = session.core.map(SRCoreReadStats) else { return "transition: not measured" }
+        func milliseconds(_ time: Double, since start: Double) -> String {
+            String(format: "%.1f ms", 1000 * (time - start))
+        }
+        func mark(_ ticks: UInt64, since start: Double) -> String {
+            ticks == 0 ? "never" : milliseconds(HostClock.seconds(ticks), since: start)
+        }
+        switch self {
+        case .rebuild(let released):
+            return """
+                transition, from the release of the previous session:
+                  muting device started: \(milliseconds(session.startTime, since: released))
+                  first captured signal: \(mark(stats.firstSignalTicks, since: released))
+                  first nonzero output: \(mark(stats.firstOutputTicks, since: released))
+                  silent interval, from device start to output: \
+                \(mark(stats.firstOutputTicks, since: session.startTime))
+                """
+        case .live(let requested, let confirmed):
+            return """
+                transition, from the request to mute the running tap:
+                  mute confirmed: \(milliseconds(confirmed, since: requested))
+                  first nonzero output: \(mark(stats.firstOutputTicks, since: requested))
+                """
+        }
     }
 }

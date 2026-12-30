@@ -16,7 +16,7 @@ struct CoreAudioError: Error, CustomStringConvertible {
     }
 }
 
-/// Reads one Core Audio property.
+/// Reads or replaces one Core Audio property.
 struct AudioProperty {
     let object: AudioObjectID
     var address: AudioObjectPropertyAddress
@@ -59,6 +59,22 @@ struct AudioProperty {
 
     func dictionary() throws -> [String: Any] {
         try object(as: CFDictionary.self) as? [String: Any] ?? [:]
+    }
+
+    func tapDescription() throws -> CATapDescription {
+        try object(as: CATapDescription.self)
+    }
+
+    /// Returns the status instead of throwing, because the status itself is evidence.
+    func write(_ description: CATapDescription) -> OSStatus {
+        var address = address
+        return withExtendedLifetime(description) {
+            var value = Unmanaged.passUnretained(description)
+            return AudioObjectSetPropertyData(
+                object, &address, 0, nil,
+                UInt32(MemoryLayout<Unmanaged<CATapDescription>>.size), &value
+            )
+        }
     }
 
     /// Reads a Core Foundation object, which the caller owns.
