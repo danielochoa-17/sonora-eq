@@ -81,7 +81,7 @@ final class SessionDirectorTests: XCTestCase {
 
     func testConfirmationNeedsOneSecondOfSignal() {
         let programs: [RunOptions.Program] = [
-            .confirmThenMute, .liveMute, .secondTap(plays: true), .rebuild(count: 2),
+            .confirmThenMute, .liveMute, .secondTap(playingAfter: .firstSignal), .rebuild(count: 2),
         ]
         for program in programs {
             var session = Simulation(program, seconds: 10)

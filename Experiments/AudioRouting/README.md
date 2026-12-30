@@ -36,6 +36,7 @@ $R run --output UID --confirm-then-mute   # confirm, then rebuild with a muting 
 $R run --output UID --live-mute           # confirm, then make the same tap mute, and play
 $R run --output UID --second-tap          # confirm, then mute with a second tap in silence
 $R run --output UID --second-tap --play   # the same, and play while the second tap mutes
+$R run --output UID --second-tap --play-early   # the same, but start to play sooner
 $R run --output UID --rebuild 10          # confirm, then open 10 muting sessions in turn
 ```
 
@@ -47,6 +48,9 @@ not add up to more than the original level.
 whether that shortens the gap. The first runs did not measure a shorter one. Run it without `--play` first: the first
 session must keep capturing sound while the second one mutes. Use continuous sound, because one
 second without it ends the run.
+
+`--play` waits until the second tap captures sound. `--play-early` waits only for its first
+callback, so the original could still be audible for a moment and sound doubled.
 
 `--rebuild` follows the default output. The original returns for two seconds between sessions.
 If the Mac sleeps during this run, wake it within a minute, because the launch script counts that

@@ -50,7 +50,7 @@ final class AudioSession {
     private let disablesDeviceInputs: Bool
     private var tapMode: TapMode
     /// Another session that mutes the original for this one.
-    private var muter: AudioSession?
+    private var muter: (session: AudioSession, evidence: MuteEvidence)?
     private var tap = AudioObjectID(kAudioObjectUnknown)
     private var cleanup = CleanupStack()
     private struct Approved {
@@ -86,7 +86,8 @@ final class AudioSession {
     /// - Throws: `AudioSessionError.playbackOverOriginal` if the original sound is audible.
     func play(_ playback: SessionDirector.Playback) throws {
         guard let core else { return }
-        guard tapMode.allows(playback, isMutedElsewhere: muter?.isMuting ?? false) else {
+        let isMutedElsewhere = muter.map { $0.session.isMuting(accordingTo: $0.evidence) } ?? false
+        guard tapMode.allows(playback, isMutedElsewhere: isMutedElsewhere) else {
             SRCoreSetMode(core, .silent, 0)
             throw AudioSessionError.playbackOverOriginal
         }
@@ -99,16 +100,21 @@ final class AudioSession {
 
     /// Whether the original is muted because this session reads its tap.
     ///
-    /// Captured signal shows that the tap was read. Nothing reports the muting itself, and this
-    /// does not notice a session that stalls later. The callback does.
-    var isMuting: Bool {
+    /// Nothing reports the muting itself, and this does not notice a session that stalls later.
+    /// The callback does.
+    func isMuting(accordingTo evidence: MuteEvidence) -> Bool {
         guard tapMode == .mutedWhenTapped, stopTime == nil, let core else { return false }
-        return SRCoreReadStats(core).firstSignalTicks != 0 && !SRCoreStopRequested(core)
+        let stats = SRCoreReadStats(core)
+        let ticks = switch evidence {
+        case .firstCallback: stats.firstCallbackTicks
+        case .firstSignal: stats.firstSignalTicks
+        }
+        return ticks != 0 && !SRCoreStopRequested(core)
     }
 
     /// Lets this session play while `muter` mutes the original.
-    func rely(on muter: AudioSession) {
-        self.muter = muter
+    func rely(on muter: AudioSession, after evidence: MuteEvidence) {
+        self.muter = (muter, evidence)
         guard let core, let muterCore = muter.core else { return }
         SRCoreRequireMuter(core, muterCore, Self.muterMaximumAge)
     }

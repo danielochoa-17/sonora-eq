@@ -130,9 +130,9 @@ final class ExperimentRun {
             switch options.program {
             case .liveMute:
                 (observation, transition) = muteAndPlay(session, on: target, deadline: deadline)
-            case .secondTap(let plays):
+            case .secondTap(let evidence):
                 (observation, transition) = muteWithSecondTap(
-                    session, plays: plays, on: target, deadline: deadline
+                    session, playingAfter: evidence, on: target, deadline: deadline
                 )
             default: break
             }
@@ -188,7 +188,7 @@ final class ExperimentRun {
     /// Sonora's callback goes silent if the second one stops, so an error leaves a gap.
     private func muteWithSecondTap(
         _ session: AudioSession,
-        plays: Bool,
+        playingAfter playEvidence: MuteEvidence?,
         on target: Target,
         deadline: Deadline
     ) -> (Observation, Transition?) {
@@ -203,20 +203,22 @@ final class ExperimentRun {
             return (Observation(ending: .inconclusive("\(error)")), nil)
         }
 
+        let evidence = playEvidence ?? .firstSignal
         let limit = HostClock.now + Self.muteLimit
-        while !muter.isMuting, HostClock.now < limit, deadline.stopRequest == nil {
+        while !muter.isMuting(accordingTo: evidence), HostClock.now < limit, deadline.stopRequest == nil {
             Thread.sleep(forTimeInterval: Self.mutePollInterval)
         }
         var observation: Observation
         let before = session.core.map(SRCoreReadStats)
         if let ending = stopped(by: deadline) {
             observation = Observation(ending: ending)
-        } else if muter.isMuting, HostClock.now < limit {
+        } else if muter.isMuting(accordingTo: evidence), HostClock.now < limit {
             observation = playWhileMuted(
-                session, by: muter, plays: plays, on: target, deadline: deadline
+                session, by: muter, after: evidence, plays: playEvidence != nil, on: target,
+                deadline: deadline
             )
         } else {
-            observation = Observation(ending: .inconclusive("the second tap captured no sound"))
+            observation = Observation(ending: .inconclusive("the second tap did not start in time"))
         }
 
         deadline.reset(to: Self.releaseLimit)
@@ -237,7 +239,7 @@ final class ExperimentRun {
                 input \(after.inputDiscontinuities - before.inputDiscontinuities), \
                 output \(after.outputDiscontinuities - before.outputDiscontinuities)
                 """)
-            if plays, after.firstOutputTicks == 0, observation.ending == .completed {
+            if playEvidence != nil, after.firstOutputTicks == 0, observation.ending == .completed {
                 observation.ending = .inconclusive("nothing was played")
             }
         }
@@ -263,6 +265,7 @@ final class ExperimentRun {
     private func playWhileMuted(
         _ session: AudioSession,
         by muter: AudioSession,
+        after evidence: MuteEvidence,
         plays: Bool,
         on target: Target,
         deadline: Deadline
@@ -271,7 +274,7 @@ final class ExperimentRun {
         deadline.reset(to: options.seconds + Self.releaseLimit)
         // Peaks from before muting must not count as signal during it.
         if let core = session.core { _ = SRCoreTakePeaks(core) }
-        session.rely(on: muter)
+        session.rely(on: muter, after: evidence)
         var director = SessionDirector(
             program: .silent, seconds: options.seconds, isCoexisting: false
         )

@@ -53,7 +53,8 @@ public struct RunOptions: Equatable, Sendable {
         /// Confirm capture without muting, then make the same tap mute and play.
         case liveMute
         /// Confirm capture, then mute with a second tap while the first session keeps running.
-        case secondTap(plays: Bool)
+        /// Without evidence to wait for, nothing plays.
+        case secondTap(playingAfter: MuteEvidence?)
         /// Confirm capture, then open several muting sessions that follow the default output.
         case rebuild(count: Int)
 
@@ -96,7 +97,7 @@ public struct RunOptions: Equatable, Sendable {
         var simulatesHang = false
         var disablesDeviceInputs = false
         var checksPermission = false
-        var playsWithSecondTap = false
+        var playOption: (name: String, evidence: MuteEvidence)?
 
         while let option = remaining.popFirst() {
             switch option {
@@ -125,10 +126,13 @@ public struct RunOptions: Equatable, Sendable {
                 program = try Self.replace(program, with: .liveMute, option: option)
             case "--second-tap":
                 program = try Self.replace(
-                    program, with: .secondTap(plays: false), option: option
+                    program, with: .secondTap(playingAfter: nil), option: option
                 )
-            case "--play":
-                playsWithSecondTap = true
+            case "--play", "--play-early":
+                guard playOption == nil || playOption?.name == option else {
+                    throw ExperimentCommandError.conflictingOption(option)
+                }
+                playOption = (option, option == "--play" ? .firstSignal : .firstCallback)
             case "--rebuild":
                 let count = try Self.count(Self.value(of: option, from: &remaining))
                 program = try Self.replace(
@@ -155,13 +159,13 @@ public struct RunOptions: Equatable, Sendable {
             }
             program = .unmuted(checksPermission: true)
         }
-        if playsWithSecondTap {
+        if let playOption {
             guard case .secondTap = program else {
                 throw ExperimentCommandError.missingRequirement(
-                    option: "--play", needs: "--second-tap"
+                    option: playOption.name, needs: "--second-tap"
                 )
             }
-            program = .secondTap(plays: true)
+            program = .secondTap(playingAfter: playOption.evidence)
         }
         if program.confirmsBeforeMuting {
             // Another equalizer could play its own copy, and the hang test covers one session.

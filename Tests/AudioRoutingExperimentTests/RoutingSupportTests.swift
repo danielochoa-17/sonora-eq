@@ -53,11 +53,15 @@ final class ExperimentCommandTests: XCTestCase {
         )
         XCTAssertEqual(try runOptions("--output", "pods", "--live-mute").program, .liveMute)
         XCTAssertEqual(
-            try runOptions("--output", "pods", "--second-tap").program, .secondTap(plays: false)
+            try runOptions("--output", "pods", "--second-tap").program, .secondTap(playingAfter: nil)
         )
         XCTAssertEqual(
             try runOptions("--output", "pods", "--play", "--second-tap").program,
-            .secondTap(plays: true)
+            .secondTap(playingAfter: .firstSignal)
+        )
+        XCTAssertEqual(
+            try runOptions("--output", "pods", "--second-tap", "--play-early").program,
+            .secondTap(playingAfter: .firstCallback)
         )
         XCTAssertEqual(
             try runOptions("--output", "pods", "--rebuild", "10").program, .rebuild(count: 10)
@@ -70,7 +74,7 @@ final class ExperimentCommandTests: XCTestCase {
         }
         let confirming: [RunOptions.Program] = [
             .unmuted(checksPermission: false), .unmuted(checksPermission: true),
-            .confirmThenMute, .liveMute, .secondTap(plays: false), .secondTap(plays: true),
+            .confirmThenMute, .liveMute, .secondTap(playingAfter: nil), .secondTap(playingAfter: .firstSignal),
             .rebuild(count: 1),
         ]
         for program in confirming {
@@ -106,6 +110,9 @@ final class ExperimentCommandTests: XCTestCase {
         assertRejected(
             run + ["--live-mute", "--play"],
             .missingRequirement(option: "--play", needs: "--second-tap")
+        )
+        assertRejected(
+            run + ["--second-tap", "--play", "--play-early"], .conflictingOption("--play-early")
         )
     }
 
