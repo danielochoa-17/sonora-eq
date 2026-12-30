@@ -12,11 +12,32 @@ final class SessionSequenceTests: XCTestCase {
         ])
     }
 
-    func testNeverMutesWithoutSignal() {
+    func testNeverMutesWithoutCompletedConfirmation() {
+        for ending in [SessionObservation.Ending.inconclusive("reason"), .interrupted("reason")] {
+            let script = Script()
+            script.observations = [.init(ending: ending, hasSignal: true)]
+            XCTAssertEqual(script.run(count: 3), .inconclusive("reason"))
+            XCTAssertEqual(script.events, ["open unmuted", "release"])
+        }
+    }
+
+    func testSingleMutingSessionMustNotBeInterrupted() {
+        for hasSignal in [true, false] {
+            let script = Script()
+            script.observations = [
+                .confirmed, .init(ending: .interrupted("sleep"), hasSignal: hasSignal),
+            ]
+            XCTAssertEqual(script.run(count: 1), .inconclusive("sleep"))
+            XCTAssertEqual(script.events.filter { $0 == "open mutedWhenTapped" }.count, 1)
+        }
+    }
+
+    func testRepeatedInterruptionsWithoutSignalEndTheRun() {
         let script = Script()
-        script.observations = [.init(ending: .inconclusive("silence"), hasSignal: false)]
-        XCTAssertEqual(script.run(count: 3), .inconclusive("silence"))
-        XCTAssertEqual(script.events, ["open unmuted", "release"])
+        let interrupted = SessionObservation(ending: .interrupted("output"), hasSignal: false)
+        script.observations = [.confirmed, interrupted, interrupted, interrupted]
+        XCTAssertEqual(script.run(count: 5), .inconclusive("output"))
+        XCTAssertEqual(script.events.filter { $0 == "open mutedWhenTapped" }.count, 3)
     }
 
     func testFailureToMuteReportsTheStep() {

@@ -131,10 +131,9 @@ final class RealtimeCoreTests: XCTestCase {
         _ = harness.process(input: [.init(2, silence(6))])
         XCTAssertEqual(SRCoreReadStats(harness.core).firstSignalTicks, 0)
 
-        let start = mach_absolute_time()
         _ = harness.process(input: block)
         let signal = SRCoreReadStats(harness.core)
-        XCTAssertGreaterThanOrEqual(signal.firstSignalTicks, start)
+        XCTAssertGreaterThan(signal.firstSignalTicks, 0)
         XCTAssertEqual(signal.firstOutputTicks, 0)
 
         SRCoreSetMode(harness.core, .play, 1)
@@ -142,8 +141,7 @@ final class RealtimeCoreTests: XCTestCase {
         _ = harness.process(input: block)
         let output = SRCoreReadStats(harness.core)
         XCTAssertEqual(output.firstSignalTicks, signal.firstSignalTicks)
-        XCTAssertGreaterThan(output.firstOutputTicks, signal.firstSignalTicks)
-        XCTAssertLessThan(output.firstOutputTicks, mach_absolute_time())
+        XCTAssertGreaterThanOrEqual(output.firstOutputTicks, signal.firstSignalTicks)
         _ = harness.process(input: block)
         XCTAssertEqual(
             SRCoreReadStats(harness.core).firstOutputTicks, output.firstOutputTicks

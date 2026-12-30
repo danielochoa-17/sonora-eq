@@ -40,6 +40,7 @@ final class ExperimentRun {
     }
 
     /// Returns whether the run completed with captured signal and unchanged audio settings.
+    /// A rebuild run prints changed settings but accepts them.
     func perform() throws -> Bool {
         let deadline = Deadline(seconds: Self.startupLimit, graceSeconds: Self.releaseLimit)
         let before = try AudioSystem.state()
@@ -154,6 +155,8 @@ final class ExperimentRun {
             ?? stopped(by: deadline) {
             return (Observation(ending: ending), nil)
         }
+        // A blocked call must not keep the original muted for the rest of a longer limit.
+        deadline.reset(to: options.seconds + Self.releaseLimit)
         let requested = HostClock.now
         do {
             try session.muteOriginal()
@@ -187,15 +190,22 @@ final class ExperimentRun {
     }
 
     private func performSequence(mutingSessions: Int, deadline: Deadline) -> Bool {
-        let end = HostClock.now + longestRun + Self.releaseLimit
-        func resumeDeadline() { deadline.reset(to: end - HostClock.now) }
-        resumeDeadline()
+        // Each stage has its own short deadline, because a blocked call can leave the original
+        // muted. This is the limit for starting another session.
+        let end = HostClock.now + longestRun
+        let openingLimit = SessionSequenceLimits.opening + Self.releaseLimit
 
         var unreported: [Step] = []
         var lastRelease: Double?
+        var hasContradiction = false
         func reportSteps() {
             for step in unreported {
-                _ = report(step.session, step.observation)
+                let ending = report(step.session, step.observation)
+                log("session ended: \(ending.reason)")
+                // A fault can appear after the observation, while the session is released.
+                if step.observation.ending == .completed, ending != .completed {
+                    hasContradiction = true
+                }
                 if let release = step.previousRelease {
                     log(Transition.rebuild(released: release).description(of: step.session))
                 }
@@ -205,16 +215,25 @@ final class ExperimentRun {
 
         let sequence = SessionSequence<Step>(
             open: { [self] mode in
-                let target = try nextTarget()
-                let session = try openSession(
-                    on: target, tapMode: mode,
-                    playback: mode == .unmuted
-                        ? .silent : .captured(gain: SessionDirector.boundedGain),
-                    deadline: deadline
-                )
-                return Step(session: session, target: target, previousRelease: lastRelease)
+                // The first opening can wait for the permission dialog.
+                deadline.reset(to: mode == .unmuted ? Self.startupLimit : openingLimit)
+                do {
+                    let target = try nextTarget()
+                    let session = try openSession(
+                        on: target, tapMode: mode,
+                        playback: mode == .unmuted
+                            ? .silent : .captured(gain: SessionDirector.boundedGain),
+                        deadline: deadline
+                    )
+                    return Step(session: session, target: target, previousRelease: lastRelease)
+                } catch {
+                    log("a session could not start: \(error)")
+                    throw error
+                }
             },
             observe: { [self] step, mode in
+                let longest = mode == .unmuted ? SessionDirector.waitLimit : options.seconds
+                deadline.reset(to: longest + Self.releaseLimit)
                 var director = mode == .unmuted
                     ? SessionDirector(
                         program: options.program, seconds: options.seconds, isCoexisting: false
@@ -232,10 +251,10 @@ final class ExperimentRun {
                 let failures = step.session.release().map { "\($0)" }
                 lastRelease = HostClock.now
                 unreported.append(step)
-                resumeDeadline()
                 return failures
             },
-            pause: {
+            pause: { [self] in
+                deadline.reset(to: openingLimit)
                 reportSteps()
                 log("Pause. The original sound should be audible.")
                 let resume = HostClock.now + SessionSequenceLimits.pause
@@ -243,7 +262,11 @@ final class ExperimentRun {
                     if let reason = deadline.stopRequest { return reason }
                     Thread.sleep(forTimeInterval: Self.tick)
                 }
-                return nil
+                guard waitForRemoval(deadline: deadline) else {
+                    return deadline.stopRequest ?? "the previous private device still exists"
+                }
+                let nextEnd = HostClock.now + SessionSequenceLimits.opening + options.seconds
+                return nextEnd > end ? "there is no time left for another session" : nil
             }
         )
         let ending = sequence.run(mutingSessions: mutingSessions)
@@ -254,11 +277,42 @@ final class ExperimentRun {
         }
         reportSteps()
         log("exit reason: \(ending)")
-        return ending == .completed
+        if hasContradiction { log("A completed session had a fault or no signal.") }
+        return ending == .completed && !hasContradiction
+    }
+
+    /// Waits until Core Audio removes the private device of the previous session.
+    private func waitForRemoval(deadline: Deadline) -> Bool {
+        let limit = HostClock.now + Self.settleLimit
+        while HostClock.now < limit, deadline.stopRequest == nil {
+            do {
+                if try !AudioSystem.devices().contains(where: \.device.isFromExperiment) {
+                    return true
+                }
+            } catch {
+                log("retrying after: \(error)")
+            }
+            Thread.sleep(forTimeInterval: Self.tick)
+        }
+        return false
+    }
+
+    /// Reads the target again if a device disappears during the read, as the previous private
+    /// device can.
+    private func nextTarget() throws -> Target {
+        let limit = HostClock.now + Self.settleLimit
+        while true {
+            do {
+                return try readNextTarget()
+            } catch let error as CoreAudioError where HostClock.now < limit {
+                log("retrying after: \(error)")
+                Thread.sleep(forTimeInterval: Self.tick)
+            }
+        }
     }
 
     /// A repeated run follows the default output. Other runs stop if it changes.
-    private func nextTarget() throws -> Target {
+    private func readNextTarget() throws -> Target {
         guard case .rebuild = options.program else { return try approvedTarget(options.output) }
         let target = try approvedTarget(
             options.output.following(AudioSystem.defaultOutputUID())
@@ -309,7 +363,9 @@ final class ExperimentRun {
                 ?? interruption(session, core: core, target: target)
                 ?? sleepInterruption(since: sleptBefore)
                 ?? stopped(by: deadline)
-            let currentFormat = formatDescription(of: target)
+            // Playback must stop before anything else that could block.
+            if early != nil { SRCoreSetMode(core, .silent, 0) }
+            let currentFormat = early == nil ? formatDescription(of: target) : format
             let stats = SRCoreReadStats(core)
             let peaks = SRCoreTakePeaks(core)
             highestInput = max(highestInput, peaks.input)

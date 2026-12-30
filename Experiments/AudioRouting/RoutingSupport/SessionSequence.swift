@@ -73,9 +73,10 @@ public struct SessionSequence<Session> {
         self.pause = pause
     }
 
-    /// - Parameter mutingSessions: How many muting sessions must capture sound. With one, a
-    ///   failure is not retried.
+    /// - Parameter mutingSessions: How many muting sessions must capture sound. It must be
+    ///   positive. With one, neither a failure nor an interruption is accepted.
     public func run(mutingSessions: Int) -> SequenceEnding {
+        precondition(mutingSessions > 0, "A sequence needs at least one muting session")
         switch attempt(.unmuted) {
         case .failure(let ending): return ending
         case .success(let observation):
@@ -92,16 +93,20 @@ public struct SessionSequence<Session> {
         while true {
             let failure: SequenceEnding
             switch attempt(.mutedWhenTapped) {
-            case .success(let observation) where observation.hasSignal:
-                sessions += 1
-                failedAttempts = 0
-                failure = .completed
             case .success(let observation):
-                guard case .interrupted(let reason) = observation.ending else {
+                switch observation.ending {
+                case .completed where !observation.hasSignal:
                     return .inconclusive("A muting session captured no sound.")
+                case .interrupted(let reason) where !observation.hasSignal || attemptLimit == 1:
+                    failure = .inconclusive(reason)
+                    failedAttempts += 1
+                case .completed, .interrupted:
+                    failure = .completed
+                    sessions += 1
+                    failedAttempts = 0
+                case .inconclusive(let reason), .stopped(let reason):
+                    return .inconclusive(reason)
                 }
-                failure = .inconclusive(reason)
-                failedAttempts += 1
             case .failure(let ending):
                 guard case .openingFailed = ending else { return ending }
                 failure = ending
@@ -142,5 +147,5 @@ public enum SessionSequenceLimits {
     /// Seconds of original sound between muting sessions.
     public static let pause = 2.0
     /// Seconds allowed for opening one session.
-    static let opening = 5.0
+    public static let opening = 5.0
 }

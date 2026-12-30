@@ -55,6 +55,22 @@ final class ExperimentCommandTests: XCTestCase {
         XCTAssertEqual(
             try runOptions("--output", "pods", "--rebuild", "10").program, .rebuild(count: 10)
         )
+    }
+
+    func testOnlyFirstMilestoneProgramsMuteFromTheStart() {
+        for program in [RunOptions.Program.silent, .selfCapture, .playback] {
+            XCTAssertEqual(program.firstTapMode, .mutedWhenTapped)
+        }
+        let confirming: [RunOptions.Program] = [
+            .unmuted(checksPermission: false), .unmuted(checksPermission: true),
+            .confirmThenMute, .liveMute, .rebuild(count: 1),
+        ]
+        for program in confirming {
+            XCTAssertEqual(program.firstTapMode, .unmuted)
+        }
+    }
+
+    func testReadsZeroInputOption() throws {
         XCTAssertFalse(try runOptions("--output", "pods").disablesDeviceInputs)
         XCTAssertTrue(try runOptions("--output", "pods", "--zero-input").disablesDeviceInputs)
     }
@@ -67,12 +83,11 @@ final class ExperimentCommandTests: XCTestCase {
         assertRejected(
             run + ["--playback", "--live-mute"], .conflictingOption("--live-mute")
         )
-        assertRejected(
-            run + ["--confirm-then-mute", "--coexistence"], .conflictingOption("--coexistence")
-        )
-        assertRejected(
-            run + ["--rebuild", "2", "--simulate-hang"], .conflictingOption("--simulate-hang")
-        )
+        for program in [["--confirm-then-mute"], ["--live-mute"], ["--rebuild", "2"]] {
+            for option in ["--coexistence", "--simulate-hang"] {
+                assertRejected(run + program + [option], .conflictingOption(option))
+            }
+        }
         assertRejected(
             run + ["--check-permission"],
             .missingRequirement(option: "--check-permission", needs: "--unmuted")
@@ -200,6 +215,13 @@ final class OutputPolicyTests: XCTestCase {
         )
         XCTAssertThrowsError(
             try policy.following("eq").approvedTarget(among: devices, defaultUID: "eq")
+        )
+        let confirmed = OutputPolicy(
+            targetUID: "speakers", confirmedPhysicalUID: "usb", allowsCoexistence: false
+        )
+        XCTAssertEqual(
+            try confirmed.following("usb").approvedTarget(among: [interface], defaultUID: "usb"),
+            interface
         )
     }
 

@@ -1,6 +1,7 @@
 /// Decides what the callback plays, from elapsed time and measured levels.
 ///
-/// Captured audio is played only after the self-capture check passes.
+/// Captured audio is played only after the self-capture check passes, or at `boundedGain` after
+/// an unmuted session confirmed capture.
 public struct SessionDirector {
     public enum Playback: Equatable, Sendable {
         case silent
@@ -45,7 +46,8 @@ public struct SessionDirector {
         case playing(step: Int)
     }
 
-    static let waitLimit = 30.0
+    /// Seconds to wait for each awaited condition.
+    public static let waitLimit = 30.0
     static let settleTime = 1.0
     static let markerTime = 3.0
     static let drainTime = 1.0

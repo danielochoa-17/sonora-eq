@@ -28,7 +28,7 @@ public struct AudioDevice: Equatable, Sendable {
         kind == .virtual || owner.map(Self.virtualDeviceOwners.contains) ?? false
     }
 
-    var isFromExperiment: Bool { uid.hasPrefix(Self.experimentUIDPrefix) }
+    public var isFromExperiment: Bool { uid.hasPrefix(Self.experimentUIDPrefix) }
 }
 
 public enum OutputPolicyError: Error, Equatable, Sendable {
