@@ -208,6 +208,7 @@ final class ExperimentRun {
             Thread.sleep(forTimeInterval: Self.mutePollInterval)
         }
         var observation: Observation
+        let before = session.core.map(SRCoreReadStats)
         if let ending = stopped(by: deadline) {
             observation = Observation(ending: ending)
         } else if muter.isMuting, HostClock.now < limit {
@@ -219,13 +220,31 @@ final class ExperimentRun {
         }
 
         deadline.reset(to: Self.releaseLimit)
-        // Silence comes before the original returns.
-        if !session.confirmSilence() {
-            log("The first session did not confirm silence, so it is released first.")
-            endProcess(ifFailed: session.release().map { "\($0)" })
-        }
+        let after = session.core.map(SRCoreReadStats)
+        // Silence comes before the original returns. Logging can block, so it waits.
+        let isSilent = session.confirmSilence()
+        if !isSilent { endProcess(ifFailed: session.release().map { "\($0)" }) }
         let muterPeak = muter.core.map { SRCoreTakePeaks($0).input } ?? 0
         endProcess(ifFailed: muter.release().map { "second tap: \($0)" })
+        if !isSilent {
+            log("The first session did not confirm silence, so it was released first.")
+        }
+        if let before, let after {
+            log("""
+                first session while muted:
+                  callbacks: \(after.callbacks - before.callbacks)
+                  discontinuities: \
+                input \(after.inputDiscontinuities - before.inputDiscontinuities), \
+                output \(after.outputDiscontinuities - before.outputDiscontinuities)
+                """)
+            if plays, after.firstOutputTicks == 0, observation.ending == .completed {
+                observation.ending = .inconclusive("nothing was played")
+            }
+        }
+        // The callback can notice this after the last reading.
+        if let core = session.core, SRCoreMuterLost(core), observation.ending == .completed {
+            observation.ending = .interrupted("the second tap stopped, so playback stopped")
+        }
         log("second tap:")
         let muterEnding = report(
             muter, Observation(ending: .completed, highestInput: muterPeak)
@@ -264,23 +283,9 @@ final class ExperimentRun {
             }
             director = .boundedPlayback(seconds: options.seconds)
         }
-        let before = session.core.map(SRCoreReadStats)
-        var observation = observe(
+        return observe(
             session, on: target, director: &director, deadline: deadline, muter: muter
         )
-        if let before, let after = session.core.map(SRCoreReadStats) {
-            log("""
-                first session while muted:
-                  callbacks: \(after.callbacks - before.callbacks)
-                  discontinuities: \
-                input \(after.inputDiscontinuities - before.inputDiscontinuities), \
-                output \(after.outputDiscontinuities - before.outputDiscontinuities)
-                """)
-            if plays, after.firstOutputTicks == 0, observation.ending == .completed {
-                observation.ending = .inconclusive("nothing was played")
-            }
-        }
-        return observation
     }
 
     // MARK: - Several sessions
