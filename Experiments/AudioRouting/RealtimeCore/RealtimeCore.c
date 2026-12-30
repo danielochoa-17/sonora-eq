@@ -27,6 +27,7 @@ struct SRCore {
     _Atomic float gain;
     const SRCore *_Atomic muter;
     _Atomic uint64_t muterMaximumAge;
+    _Atomic uint64_t muterSignalLimit;
 
     // Written by the callback, read by the control thread.
     _Atomic uint64_t callbacks;
@@ -95,13 +96,17 @@ void SRCoreSetMode(SRCore *core, SRMode mode, float gain) {
     atomic_store(&core->mode, mode);
 }
 
-void SRCoreRequireMuter(SRCore *core, const SRCore *muter, double maximumAge) {
+static uint64_t hostTicks(double seconds) {
     mach_timebase_info_data_t timebase;
     mach_timebase_info(&timebase);
     const double ticksPerSecond = 1e9 * timebase.denom / timebase.numer;
     // A NaN fails the comparison and becomes zero, which keeps the core silent.
-    const double safeAge = maximumAge > 0 ? fmin(maximumAge, 1) : 0;
-    atomic_store(&core->muterMaximumAge, (uint64_t)(safeAge * ticksPerSecond));
+    return (uint64_t)((seconds > 0 ? fmin(seconds, 10) : 0) * ticksPerSecond);
+}
+
+void SRCoreRequireMuter(SRCore *core, const SRCore *muter, double maximumAge, double signalLimit) {
+    atomic_store(&core->muterMaximumAge, hostTicks(maximumAge));
+    atomic_store(&core->muterSignalLimit, hostTicks(signalLimit));
     atomic_store(&core->muter, muter);
 }
 
@@ -270,7 +275,12 @@ static bool originalIsMuted(SRCore *core) {
     }
     const uint64_t last = atomic_load_explicit(&muter->lastCallbackTicks, memory_order_acquire);
     const uint64_t maximumAge = atomic_load_explicit(&core->muterMaximumAge, memory_order_relaxed);
-    if (SRMuterIsRunning(last, mach_absolute_time(), maximumAge)
+    const uint64_t signalLimit = atomic_load_explicit(&core->muterSignalLimit, memory_order_relaxed);
+    const uint64_t first = atomic_load_explicit(&muter->firstCallbackTicks, memory_order_relaxed);
+    const bool hasSignal = atomic_load_explicit(&muter->firstSignalTicks, memory_order_relaxed) != 0;
+    const uint64_t now = mach_absolute_time();
+    if (SRMuterIsRunning(last, now, maximumAge)
+        && (hasSignal || SRMuterIsRunning(first, now, signalLimit))
         && !atomic_load_explicit(&muter->stopRequested, memory_order_acquire)) {
         return true;
     }

@@ -164,19 +164,19 @@ final class RealtimeCoreTests: XCTestCase {
         let block = [Buffer(2, stereo)]
         let player = try Harness(Self.interleaved)
         let muter = try Harness(Self.interleaved)
-        SRCoreRequireMuter(player.core, muter.core, 1)
+        SRCoreRequireMuter(player.core, muter.core, 10, 10)
         _ = muter.process(input: block)
         SRCoreSetMode(player.core, .play, 1)
         _ = player.process(input: block)
         XCTAssertGreaterThan(SRCoreTakePeaks(player.core).output, 0)
         XCTAssertFalse(SRCoreMuterLost(player.core))
 
-        SRCoreRequireMuter(player.core, muter.core, 0)
+        SRCoreRequireMuter(player.core, muter.core, 0, 10)
         _ = player.process(input: block)
         XCTAssertEqual(SRCoreTakePeaks(player.core).output, 0)
         XCTAssertTrue(SRCoreMuterLost(player.core))
 
-        SRCoreRequireMuter(player.core, muter.core, 1)
+        SRCoreRequireMuter(player.core, muter.core, 10, 10)
         _ = muter.process(input: block)
         _ = player.process(input: block)
         XCTAssertEqual(SRCoreTakePeaks(player.core).output, 0)
@@ -188,7 +188,7 @@ final class RealtimeCoreTests: XCTestCase {
             let player = try Harness(Self.interleaved)
             let muter = try Harness(Self.interleaved)
             _ = muter.process(input: block)
-            SRCoreRequireMuter(player.core, muter.core, age)
+            SRCoreRequireMuter(player.core, muter.core, age, 10)
             SRCoreSetMode(player.core, .play, 1)
             _ = player.process(input: block)
             XCTAssertEqual(SRCoreTakePeaks(player.core).output, 0)
@@ -196,10 +196,28 @@ final class RealtimeCoreTests: XCTestCase {
         // This muter never ran.
         let player = try Harness(Self.interleaved)
         let muter = try Harness(Self.interleaved)
-        SRCoreRequireMuter(player.core, muter.core, 1)
+        SRCoreRequireMuter(player.core, muter.core, 10, 10)
         SRCoreSetMode(player.core, .play, 1)
         _ = player.process(input: block)
         XCTAssertEqual(SRCoreTakePeaks(player.core).output, 0)
+    }
+
+    func testPlaysBeforeTheMuterHasSignalOnlyWithinTheLimit() throws {
+        for (limit, isAudible) in [(10.0, true), (0, false)] {
+            let player = try Harness(Self.interleaved)
+            let muter = try Harness(Self.interleaved)
+            _ = muter.process(input: [Buffer(2, silence(6))])
+            SRCoreRequireMuter(player.core, muter.core, 10, limit)
+            SRCoreSetMode(player.core, .play, 1)
+            _ = player.process(input: [Buffer(2, stereo)])
+            XCTAssertEqual(SRCoreTakePeaks(player.core).output > 0, isAudible)
+            XCTAssertEqual(SRCoreMuterLost(player.core), !isAudible)
+
+            // Late signal must not restart playback.
+            _ = muter.process(input: [Buffer(2, stereo)])
+            _ = player.process(input: [Buffer(2, stereo)])
+            XCTAssertEqual(SRCoreTakePeaks(player.core).output > 0, isAudible)
+        }
     }
 
     func testLayoutFaultInTheMuterStopsPlayback() throws {
@@ -207,7 +225,7 @@ final class RealtimeCoreTests: XCTestCase {
         let muter = try Harness(Self.interleaved)
         _ = muter.process(input: [])
         XCTAssertTrue(SRCoreStopRequested(muter.core))
-        SRCoreRequireMuter(player.core, muter.core, 1)
+        SRCoreRequireMuter(player.core, muter.core, 10, 10)
         SRCoreSetMode(player.core, .play, 1)
         _ = player.process(input: [Buffer(2, stereo)])
         XCTAssertEqual(SRCoreTakePeaks(player.core).output, 0)

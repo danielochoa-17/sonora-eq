@@ -79,9 +79,10 @@ void SRCoreDestroy(SRCore *core);
 void SRCoreSetMode(SRCore *core, SRMode mode, float gain);
 /// Lets `core` play captured audio only while `muter` keeps running. Call before playing.
 ///
-/// If the last callback of `muter` is older than `maximumAge` seconds, or it had a layout fault,
-/// `core` stays silent from then on. `muter` must live as long as `core`.
-void SRCoreRequireMuter(SRCore *core, const SRCore *muter, double maximumAge);
+/// `core` stays silent from then on if the last callback of `muter` is older than `maximumAge`
+/// seconds, if it captured no signal within `signalLimit` seconds of its first callback, or if it
+/// had a layout fault. `muter` must live as long as `core`.
+void SRCoreRequireMuter(SRCore *core, const SRCore *muter, double maximumAge, double signalLimit);
 /// Whether a muter that last ran at host time `last` still counts as running at `now`.
 /// `maximumAge` is in host time units. At 0, or if it never ran, it does not.
 bool SRMuterIsRunning(uint64_t last, uint64_t now, uint64_t maximumAge);

@@ -37,6 +37,8 @@ final class AudioSession {
     private static let streamWaitSeconds = 2.0
     /// Several callbacks at the usual buffer sizes. The longest time that both sounds can overlap.
     private static let muterMaximumAge = 0.1
+    /// Longest wait for a muting session to capture sound.
+    static let muterSignalLimit = 2.0
     private static let silenceWaitSeconds = 0.25
 
     /// Never freed. If removing the callback fails, Core Audio could still use it, and the
@@ -116,7 +118,7 @@ final class AudioSession {
     func rely(on muter: AudioSession, after evidence: MuteEvidence) {
         self.muter = (muter, evidence)
         guard let core, let muterCore = muter.core else { return }
-        SRCoreRequireMuter(core, muterCore, Self.muterMaximumAge)
+        SRCoreRequireMuter(core, muterCore, Self.muterMaximumAge, Self.muterSignalLimit)
     }
 
     /// Goes silent, and waits until the callback has written silence.

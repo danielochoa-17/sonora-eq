@@ -11,8 +11,6 @@ final class ExperimentRun {
     private static let tick = 0.2
     /// Destruction of an aggregate device is asynchronous.
     private static let settleLimit = 3.0
-    /// Longest wait for the second tap to capture sound.
-    private static let muteLimit = 2.0
     private static let mutePollInterval = 0.001
 
     /// The launch script counts time while the Mac sleeps, and the internal deadline does not.
@@ -212,7 +210,7 @@ final class ExperimentRun {
         }
 
         let evidence = playEvidence ?? .firstSignal
-        let limit = HostClock.now + Self.muteLimit
+        let limit = HostClock.now + AudioSession.muterSignalLimit
         while !muter.isMuting(accordingTo: evidence), HostClock.now < limit, deadline.stopRequest == nil {
             Thread.sleep(forTimeInterval: Self.mutePollInterval)
         }
@@ -614,7 +612,7 @@ final class ExperimentRun {
         callbacks = current
         // Playback can start before the second tap captures sound, so that must follow soon.
         if !muter.isMuting(accordingTo: .firstSignal),
-           HostClock.now - muter.startTime > Self.muteLimit {
+           HostClock.now - muter.startTime > AudioSession.muterSignalLimit {
             return .inconclusive("the second tap captured no sound")
         }
         return interruption(muter, core: core, target: target)
