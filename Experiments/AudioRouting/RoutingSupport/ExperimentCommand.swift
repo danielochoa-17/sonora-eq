@@ -52,6 +52,8 @@ public struct RunOptions: Equatable, Sendable {
         case confirmThenMute
         /// Confirm capture without muting, then make the same tap mute and play.
         case liveMute
+        /// Confirm capture, then mute with a second tap while the first session keeps running.
+        case secondTap(plays: Bool)
         /// Confirm capture, then open several muting sessions that follow the default output.
         case rebuild(count: Int)
 
@@ -59,15 +61,15 @@ public struct RunOptions: Equatable, Sendable {
         public var firstTapMode: TapMode {
             switch self {
             case .silent, .selfCapture, .playback: .mutedWhenTapped
-            case .unmuted, .confirmThenMute, .liveMute, .rebuild: .unmuted
+            case .unmuted, .confirmThenMute, .liveMute, .secondTap, .rebuild: .unmuted
             }
         }
 
-        /// Whether the program plays captured audio after confirming it.
-        var confirmsBeforePlaying: Bool {
+        /// Whether the program mutes the original only after confirming capture.
+        var confirmsBeforeMuting: Bool {
             switch self {
             case .silent, .selfCapture, .playback, .unmuted: false
-            case .confirmThenMute, .liveMute, .rebuild: true
+            case .confirmThenMute, .liveMute, .secondTap, .rebuild: true
             }
         }
     }
@@ -94,6 +96,7 @@ public struct RunOptions: Equatable, Sendable {
         var simulatesHang = false
         var disablesDeviceInputs = false
         var checksPermission = false
+        var playsWithSecondTap = false
 
         while let option = remaining.popFirst() {
             switch option {
@@ -120,6 +123,12 @@ public struct RunOptions: Equatable, Sendable {
                 program = try Self.replace(program, with: .confirmThenMute, option: option)
             case "--live-mute":
                 program = try Self.replace(program, with: .liveMute, option: option)
+            case "--second-tap":
+                program = try Self.replace(
+                    program, with: .secondTap(plays: false), option: option
+                )
+            case "--play":
+                playsWithSecondTap = true
             case "--rebuild":
                 let count = try Self.count(Self.value(of: option, from: &remaining))
                 program = try Self.replace(
@@ -146,7 +155,15 @@ public struct RunOptions: Equatable, Sendable {
             }
             program = .unmuted(checksPermission: true)
         }
-        if program.confirmsBeforePlaying {
+        if playsWithSecondTap {
+            guard case .secondTap = program else {
+                throw ExperimentCommandError.missingRequirement(
+                    option: "--play", needs: "--second-tap"
+                )
+            }
+            program = .secondTap(plays: true)
+        }
+        if program.confirmsBeforeMuting {
             // Another equalizer could play its own copy, and the hang test covers one session.
             if allowsCoexistence {
                 throw ExperimentCommandError.conflictingOption("--coexistence")

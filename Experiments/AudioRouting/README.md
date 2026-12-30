@@ -34,12 +34,18 @@ confirm that they capture sound, without muting anything.
 $R run --output UID --unmuted             # capture without muting, and output silence
 $R run --output UID --confirm-then-mute   # confirm, then rebuild with a muting tap and play
 $R run --output UID --live-mute           # confirm, then make the same tap mute, and play
+$R run --output UID --second-tap          # confirm, then mute with a second tap in silence
+$R run --output UID --second-tap --play   # the same, and play while the second tap mutes
 $R run --output UID --rebuild 10          # confirm, then open 10 muting sessions in turn
 ```
 
-The last three play without the marker check, so run `--playback` on the same output first. They
+All of them except `--unmuted` and `--second-tap` alone play without the marker check, so run `--playback` on the same output first. They
 play at half amplitude, about 6 dB lower. If Sonora captured itself, the repeated copies could
 not add up to more than the original level.
+
+`--second-tap` keeps the first session running and only adds a second one that mutes. It asks
+whether that shortens the gap, and is not proven yet. Run it without `--play` first: the first
+session must keep capturing sound while the second one mutes.
 
 `--rebuild` follows the default output. The original returns for two seconds between sessions.
 If the Mac sleeps during this run, wake it within a minute, because the launch script counts that

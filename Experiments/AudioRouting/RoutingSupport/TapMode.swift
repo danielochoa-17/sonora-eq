@@ -6,7 +6,12 @@ public enum TapMode: Equatable, Sendable {
     case mutedWhenTapped
 
     /// Playing over the original would double the sound.
-    public func allows(_ playback: SessionDirector.Playback) -> Bool {
-        self == .mutedWhenTapped || playback == .silent
+    ///
+    /// - Parameter isMutedElsewhere: Whether another running session mutes the original.
+    public func allows(
+        _ playback: SessionDirector.Playback,
+        isMutedElsewhere: Bool = false
+    ) -> Bool {
+        self == .mutedWhenTapped || isMutedElsewhere || playback == .silent
     }
 }

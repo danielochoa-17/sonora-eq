@@ -11,6 +11,11 @@ final class ExperimentRun {
     private static let tick = 0.2
     /// Destruction of an aggregate device is asynchronous.
     private static let settleLimit = 3.0
+    /// Longest wait for the second tap to capture sound.
+    private static let muteLimit = 2.0
+    private static let mutePollInterval = 0.001
+    /// Several callbacks at every supported buffer size.
+    private static let silenceTime = 0.05
 
     /// The launch script counts time while the Mac sleeps, and the internal deadline does not.
     private static let sleepAllowance = 100.0
@@ -50,7 +55,7 @@ final class ExperimentRun {
 
         let isComplete: Bool
         switch options.program {
-        case .silent, .selfCapture, .playback, .unmuted, .liveMute:
+        case .silent, .selfCapture, .playback, .unmuted, .liveMute, .secondTap:
             isComplete = try performSession(on: target, deadline: deadline)
         case .confirmThenMute:
             isComplete = performSequence(mutingSessions: 1, deadline: deadline)
@@ -123,11 +128,20 @@ final class ExperimentRun {
         )
         var observation = observe(session, on: target, director: &director, deadline: deadline)
         var transition: Transition?
-        if case .liveMute = options.program, observation.ending == .completed {
-            (observation, transition) = muteAndPlay(session, on: target, deadline: deadline)
+        var failures: [String] = []
+        if observation.ending == .completed {
+            switch options.program {
+            case .liveMute:
+                (observation, transition) = muteAndPlay(session, on: target, deadline: deadline)
+            case .secondTap(let plays):
+                (observation, transition, failures) = muteWithSecondTap(
+                    session, plays: plays, on: target, deadline: deadline
+                )
+            default: break
+            }
         }
         deadline.reset(to: Self.releaseLimit)
-        let failures = session.release()
+        failures += session.release().map { "\($0)" }
         failures.forEach { log("cleanup failed: \($0)") }
 
         let ending = report(session, observation)
@@ -170,6 +184,84 @@ final class ExperimentRun {
         } catch {
             return (Observation(ending: .inconclusive("\(error)")), nil)
         }
+    }
+
+    /// Mutes the original with a second session, so that `session` never stops capturing.
+    ///
+    /// Sonora is audible only while the second session mutes. An error leaves a gap, not a copy.
+    private func muteWithSecondTap(
+        _ session: AudioSession,
+        plays: Bool,
+        on target: Target,
+        deadline: Deadline
+    ) -> (Observation, Transition?, failures: [String]) {
+        deadline.reset(to: SessionSequenceLimits.opening + Self.releaseLimit)
+        let muter: AudioSession
+        do {
+            muter = try openSession(on: target, tapMode: .mutedWhenTapped, deadline: deadline)
+        } catch let error as SessionOpeningError {
+            return (
+                Observation(ending: .inconclusive("\(error.underlying)")), nil,
+                error.cleanupFailures
+            )
+        } catch {
+            return (Observation(ending: .inconclusive("\(error)")), nil, [])
+        }
+
+        let limit = HostClock.now + Self.muteLimit
+        while !muter.isMuting, HostClock.now < limit, deadline.stopRequest == nil {
+            Thread.sleep(forTimeInterval: Self.mutePollInterval)
+        }
+        var observation: Observation
+        if muter.isMuting {
+            observation = playWhileMuted(
+                session, by: muter, plays: plays, on: target, deadline: deadline
+            )
+        } else {
+            observation = Observation(
+                ending: stopped(by: deadline) ?? .inconclusive("the second tap captured no sound")
+            )
+        }
+
+        deadline.reset(to: Self.releaseLimit)
+        // Let the callback write silence before the original returns.
+        Thread.sleep(forTimeInterval: Self.silenceTime)
+        let muterPeak = muter.core.map { SRCoreTakePeaks($0).input } ?? 0
+        let failures = muter.release().map { "second tap: \($0)" }
+        log("second tap:")
+        let muterEnding = report(
+            muter, Observation(ending: .completed, highestInput: muterPeak)
+        )
+        if observation.ending == .completed { observation.ending = muterEnding }
+        return (observation, .secondTap(muter: muter), failures)
+    }
+
+    private func playWhileMuted(
+        _ session: AudioSession,
+        by muter: AudioSession,
+        plays: Bool,
+        on target: Target,
+        deadline: Deadline
+    ) -> Observation {
+        // A blocked call must not keep the original muted for the rest of a longer limit.
+        deadline.reset(to: options.seconds + Self.releaseLimit)
+        // Peaks from before muting must not count as signal during it.
+        if let core = session.core { _ = SRCoreTakePeaks(core) }
+        session.rely(on: muter)
+        var director = SessionDirector(
+            program: .silent, seconds: options.seconds, isCoexisting: false
+        )
+        if plays {
+            do {
+                try session.play(.captured(gain: SessionDirector.boundedGain))
+            } catch {
+                return Observation(ending: .stopped("\(error)"))
+            }
+            director = .boundedPlayback(seconds: options.seconds)
+        }
+        return observe(
+            session, on: target, director: &director, deadline: deadline, muter: muter
+        )
     }
 
     // MARK: - Several sessions
@@ -336,7 +428,8 @@ final class ExperimentRun {
         _ session: AudioSession,
         on target: Target,
         director: inout SessionDirector,
-        deadline: Deadline
+        deadline: Deadline,
+        muter: AudioSession? = nil
     ) -> Observation {
         guard let core = session.core else {
             return Observation(ending: .stopped("the session has no callback"))
@@ -349,6 +442,7 @@ final class ExperimentRun {
         var instruction = ""
         var format = ""
         var previous = SRCoreReadStats(core)
+        var muterCallbacks: UInt64 = 0
 
         while true {
             if director.instruction != instruction {
@@ -361,6 +455,9 @@ final class ExperimentRun {
             // A stop request is checked on both sides of them.
             let early = stopped(by: deadline)
                 ?? interruption(session, core: core, target: target)
+                ?? muter.flatMap {
+                    muterInterruption($0, target: target, callbacks: &muterCallbacks)
+                }
                 ?? sleepInterruption(since: sleptBefore)
                 ?? stopped(by: deadline)
             // Playback must stop before anything else that could block.
@@ -449,6 +546,19 @@ final class ExperimentRun {
         } catch {
             return .interrupted("the output could not be read: \(error)")
         }
+    }
+
+    /// If the second tap is no longer read, the original can return while Sonora plays.
+    private func muterInterruption(
+        _ muter: AudioSession,
+        target: Target,
+        callbacks: inout UInt64
+    ) -> SessionObservation.Ending? {
+        guard let core = muter.core else { return .stopped("the second tap has no callback") }
+        let current = SRCoreReadStats(core).callbacks
+        guard current > callbacks else { return .interrupted("the second tap stalled") }
+        callbacks = current
+        return interruption(muter, core: core, target: target)
     }
 
     private func sleepInterruption(since earlier: Double) -> SessionObservation.Ending? {
@@ -558,6 +668,7 @@ final class ExperimentRun {
 private enum Transition {
     case rebuild(released: Double)
     case live(requested: Double, confirmed: Double)
+    case secondTap(muter: AudioSession)
 
     /// Call after releasing the session. Software times do not include the output's own delay.
     @MainActor
@@ -574,6 +685,7 @@ private enum Transition {
             return """
                 transition, from the release of the previous session:
                   muting device started: \(milliseconds(session.startTime, since: released))
+                  first callback: \(mark(stats.firstCallbackTicks, since: released))
                   first captured signal: \(mark(stats.firstSignalTicks, since: released))
                   first nonzero output: \(mark(stats.firstOutputTicks, since: released))
                   silent interval, from device start to output: \
@@ -584,6 +696,16 @@ private enum Transition {
                 transition, from the request to mute the running tap:
                   mute confirmed: \(milliseconds(confirmed, since: requested))
                   first nonzero output: \(mark(stats.firstOutputTicks, since: requested))
+                """
+        case .secondTap(let muter):
+            guard let muting = muter.core.map(SRCoreReadStats) else {
+                return "transition: not measured"
+            }
+            return """
+                transition, from the start of the second device:
+                  its first callback: \(mark(muting.firstCallbackTicks, since: muter.startTime))
+                  its first captured signal: \(mark(muting.firstSignalTicks, since: muter.startTime))
+                  first nonzero output: \(mark(stats.firstOutputTicks, since: muter.startTime))
                 """
         }
     }

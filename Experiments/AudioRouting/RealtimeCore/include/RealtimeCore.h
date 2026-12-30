@@ -45,6 +45,8 @@ typedef struct {
     uint64_t overloads;
     uint64_t totalProcessingTicks;
     uint64_t maxProcessingTicks;
+    /// Host time at the start of the first callback, or 0.
+    uint64_t firstCallbackTicks;
     /// Host time at the start of the callback that first captured signal, or 0.
     uint64_t firstSignalTicks;
     /// Host time at the start of the callback that first wrote a nonzero sample, or 0.

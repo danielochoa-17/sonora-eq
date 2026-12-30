@@ -128,8 +128,11 @@ final class RealtimeCoreTests: XCTestCase {
     func testRecordsFirstSignalAndFirstOutputOnce() throws {
         let harness = try Harness(Self.interleaved)
         let block = [Buffer(2, stereo)]
+        XCTAssertEqual(SRCoreReadStats(harness.core).firstCallbackTicks, 0)
         _ = harness.process(input: [.init(2, silence(6))])
-        XCTAssertEqual(SRCoreReadStats(harness.core).firstSignalTicks, 0)
+        let quiet = SRCoreReadStats(harness.core)
+        XCTAssertGreaterThan(quiet.firstCallbackTicks, 0)
+        XCTAssertEqual(quiet.firstSignalTicks, 0)
 
         _ = harness.process(input: block)
         let signal = SRCoreReadStats(harness.core)
@@ -140,6 +143,7 @@ final class RealtimeCoreTests: XCTestCase {
         _ = harness.process(input: block)
         _ = harness.process(input: block)
         let output = SRCoreReadStats(harness.core)
+        XCTAssertEqual(output.firstCallbackTicks, quiet.firstCallbackTicks)
         XCTAssertEqual(output.firstSignalTicks, signal.firstSignalTicks)
         XCTAssertGreaterThanOrEqual(output.firstOutputTicks, signal.firstSignalTicks)
         _ = harness.process(input: block)

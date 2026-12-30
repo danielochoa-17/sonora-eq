@@ -37,6 +37,7 @@ struct SRCore {
     _Atomic uint64_t overloads;
     _Atomic uint64_t totalProcessingTicks;
     _Atomic uint64_t maxProcessingTicks;
+    _Atomic uint64_t firstCallbackTicks;
     _Atomic uint64_t firstSignalTicks;
     _Atomic uint64_t firstOutputTicks;
     _Atomic uint32_t minFrames;
@@ -106,6 +107,7 @@ SRStats SRCoreReadStats(const SRCore *core) {
         .overloads = atomic_load(&core->overloads),
         .totalProcessingTicks = atomic_load(&core->totalProcessingTicks),
         .maxProcessingTicks = atomic_load(&core->maxProcessingTicks),
+        .firstCallbackTicks = atomic_load(&core->firstCallbackTicks),
         .firstSignalTicks = atomic_load(&core->firstSignalTicks),
         .firstOutputTicks = atomic_load(&core->firstOutputTicks),
         .minFramesPerCallback = atomic_load(&core->minFrames),
@@ -297,6 +299,7 @@ OSStatus SRCoreIOProc(AudioObjectID device,
     (void)now;
     const uint64_t start = mach_absolute_time();
     SRCore *core = clientData;
+    recordOnce(&core->firstCallbackTicks, start);
     silence(output);
     // A fault is final, so playback cannot resume before the control thread reacts.
     if (atomic_load_explicit(&core->stopRequested, memory_order_relaxed)) {

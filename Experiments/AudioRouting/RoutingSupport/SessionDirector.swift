@@ -80,7 +80,7 @@ public struct SessionDirector {
         phase = switch program {
         case .silent, .unmuted: .silent
         case .selfCapture, .playback: .awaitingReference(checked: false)
-        case .confirmThenMute, .liveMute, .rebuild: .confirming
+        case .confirmThenMute, .liveMute, .secondTap, .rebuild: .confirming
         }
     }
 
@@ -102,7 +102,7 @@ public struct SessionDirector {
         case .silent, .unmuted: seconds
         case .selfCapture: 2 * waitLimit + markerTime + drainTime
         case .playback: 3 * waitLimit + markerTime + drainTime + seconds
-        case .confirmThenMute, .liveMute:
+        case .confirmThenMute, .liveMute, .secondTap:
             waitLimit + SessionSequenceLimits.opening + seconds
         case .rebuild(let count):
             waitLimit + Double(count) * (seconds + Double(SessionSequenceLimits.attempts)

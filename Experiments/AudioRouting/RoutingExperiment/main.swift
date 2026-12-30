@@ -17,7 +17,7 @@ let usage = """
                             [--confirm-physical UID] [--coexistence] [--simulate-hang]
     Programs:
       --self-capture | --playback | --unmuted [--check-permission]
-      --confirm-then-mute | --live-mute | --rebuild COUNT
+      --confirm-then-mute | --live-mute | --second-tap [--play] | --rebuild COUNT
     Without a program, a run mutes other audio, captures it and outputs silence.
     """
 

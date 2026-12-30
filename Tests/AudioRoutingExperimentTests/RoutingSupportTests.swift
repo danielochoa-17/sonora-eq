@@ -53,6 +53,13 @@ final class ExperimentCommandTests: XCTestCase {
         )
         XCTAssertEqual(try runOptions("--output", "pods", "--live-mute").program, .liveMute)
         XCTAssertEqual(
+            try runOptions("--output", "pods", "--second-tap").program, .secondTap(plays: false)
+        )
+        XCTAssertEqual(
+            try runOptions("--output", "pods", "--play", "--second-tap").program,
+            .secondTap(plays: true)
+        )
+        XCTAssertEqual(
             try runOptions("--output", "pods", "--rebuild", "10").program, .rebuild(count: 10)
         )
     }
@@ -63,7 +70,8 @@ final class ExperimentCommandTests: XCTestCase {
         }
         let confirming: [RunOptions.Program] = [
             .unmuted(checksPermission: false), .unmuted(checksPermission: true),
-            .confirmThenMute, .liveMute, .rebuild(count: 1),
+            .confirmThenMute, .liveMute, .secondTap(plays: false), .secondTap(plays: true),
+            .rebuild(count: 1),
         ]
         for program in confirming {
             XCTAssertEqual(program.firstTapMode, .unmuted)
@@ -83,7 +91,10 @@ final class ExperimentCommandTests: XCTestCase {
         assertRejected(
             run + ["--playback", "--live-mute"], .conflictingOption("--live-mute")
         )
-        for program in [["--confirm-then-mute"], ["--live-mute"], ["--rebuild", "2"]] {
+        let programs = [
+            ["--confirm-then-mute"], ["--live-mute"], ["--second-tap"], ["--rebuild", "2"],
+        ]
+        for program in programs {
             for option in ["--coexistence", "--simulate-hang"] {
                 assertRejected(run + program + [option], .conflictingOption(option))
             }
@@ -91,6 +102,10 @@ final class ExperimentCommandTests: XCTestCase {
         assertRejected(
             run + ["--check-permission"],
             .missingRequirement(option: "--check-permission", needs: "--unmuted")
+        )
+        assertRejected(
+            run + ["--live-mute", "--play"],
+            .missingRequirement(option: "--play", needs: "--second-tap")
         )
     }
 

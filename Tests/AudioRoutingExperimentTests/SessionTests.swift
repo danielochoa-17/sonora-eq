@@ -80,7 +80,10 @@ final class SessionDirectorTests: XCTestCase {
     }
 
     func testConfirmationNeedsOneSecondOfSignal() {
-        for program in [RunOptions.Program.confirmThenMute, .liveMute, .rebuild(count: 2)] {
+        let programs: [RunOptions.Program] = [
+            .confirmThenMute, .liveMute, .secondTap(plays: true), .rebuild(count: 2),
+        ]
+        for program in programs {
             var session = Simulation(program, seconds: 10)
             XCTAssertEqual(session.run { _, _ in reference }, .completed)
             XCTAssertEqual(session.time, 1.1, accuracy: 0.11)
@@ -113,6 +116,7 @@ final class SessionDirectorTests: XCTestCase {
         for playback in [SessionDirector.Playback.marker, .captured(gain: 0.1)] {
             XCTAssertFalse(TapMode.unmuted.allows(playback))
             XCTAssertTrue(TapMode.mutedWhenTapped.allows(playback))
+            XCTAssertTrue(TapMode.unmuted.allows(playback, isMutedElsewhere: true))
         }
         XCTAssertTrue(TapMode.unmuted.allows(.silent))
     }

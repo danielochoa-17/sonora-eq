@@ -46,6 +46,8 @@ final class AudioSession {
     private(set) var sampleRate = 0.0
     private let disablesDeviceInputs: Bool
     private var tapMode: TapMode
+    /// Another session that mutes the original for this one.
+    private var muter: AudioSession?
     private var tap = AudioObjectID(kAudioObjectUnknown)
     private var cleanup = CleanupStack()
     private struct Approved {
@@ -81,7 +83,7 @@ final class AudioSession {
     /// - Throws: `AudioSessionError.playbackOverOriginal` if the original sound is audible.
     func play(_ playback: SessionDirector.Playback) throws {
         guard let core else { return }
-        guard tapMode.allows(playback) else {
+        guard tapMode.allows(playback, isMutedElsewhere: muter?.isMuting ?? false) else {
             SRCoreSetMode(core, .silent, 0)
             throw AudioSessionError.playbackOverOriginal
         }
@@ -90,6 +92,19 @@ final class AudioSession {
         case .marker: SRCoreSetMode(core, .marker, 0)
         case .captured(let gain): SRCoreSetMode(core, .play, gain)
         }
+    }
+
+    /// Whether the original is muted because this session reads its tap.
+    ///
+    /// Captured signal shows that the tap is read. Nothing reports the muting itself.
+    var isMuting: Bool {
+        guard tapMode == .mutedWhenTapped, stopTime == nil, let core else { return false }
+        return SRCoreReadStats(core).firstSignalTicks != 0 && !SRCoreStopRequested(core)
+    }
+
+    /// Lets this session play while `muter` mutes the original.
+    func rely(on muter: AudioSession) {
+        self.muter = muter
     }
 
     /// Makes the running tap mute the original, and reads the setting back.
