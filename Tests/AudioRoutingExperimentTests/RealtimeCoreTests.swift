@@ -220,6 +220,19 @@ final class RealtimeCoreTests: XCTestCase {
         }
     }
 
+    func testSignalAfterTheLimitDoesNotAllowPlayback() throws {
+        let player = try Harness(Self.interleaved)
+        let muter = try Harness(Self.interleaved)
+        _ = muter.process(input: [Buffer(2, silence(6))])
+        _ = muter.process(input: [Buffer(2, stereo)])
+        XCTAssertGreaterThan(SRCoreReadStats(muter.core).firstSignalTicks, 0)
+        SRCoreRequireMuter(player.core, muter.core, 10, 0)
+        SRCoreSetMode(player.core, .play, 1)
+        _ = player.process(input: [Buffer(2, stereo)])
+        XCTAssertEqual(SRCoreTakePeaks(player.core).output, 0)
+        XCTAssertTrue(SRCoreMuterLost(player.core))
+    }
+
     func testLayoutFaultInTheMuterStopsPlayback() throws {
         let player = try Harness(Self.interleaved)
         let muter = try Harness(Self.interleaved)

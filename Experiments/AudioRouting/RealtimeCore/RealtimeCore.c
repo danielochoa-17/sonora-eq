@@ -277,10 +277,10 @@ static bool originalIsMuted(SRCore *core) {
     const uint64_t maximumAge = atomic_load_explicit(&core->muterMaximumAge, memory_order_relaxed);
     const uint64_t signalLimit = atomic_load_explicit(&core->muterSignalLimit, memory_order_relaxed);
     const uint64_t first = atomic_load_explicit(&muter->firstCallbackTicks, memory_order_relaxed);
-    const bool hasSignal = atomic_load_explicit(&muter->firstSignalTicks, memory_order_relaxed) != 0;
+    const uint64_t signal = atomic_load_explicit(&muter->firstSignalTicks, memory_order_relaxed);
     const uint64_t now = mach_absolute_time();
     if (SRMuterIsRunning(last, now, maximumAge)
-        && (hasSignal || SRMuterIsRunning(first, now, signalLimit))
+        && SRMuterIsRunning(first, signal != 0 ? signal : now, signalLimit)
         && !atomic_load_explicit(&muter->stopRequested, memory_order_acquire)) {
         return true;
     }
