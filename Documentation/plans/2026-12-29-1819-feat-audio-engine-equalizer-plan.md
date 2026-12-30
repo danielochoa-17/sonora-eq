@@ -111,14 +111,15 @@ M1 showed that Sonora can sit between applications and the output on one Mac, bu
 stateDiagram-v2
     [*] --> Checking
     Checking --> Equalizing: capture confirmed
-    Checking --> Unchanged: no permission or unsupported output
-    Unchanged --> Checking: output or permission changes
+    Checking --> Checking: no signal, permission may be missing
+    Checking --> Unchanged: unsupported output
+    Unchanged --> Checking: output changes, wake, owner request or timed retry
     Equalizing --> Checking: output, rate or wake changes, or only silence arrives
     Equalizing --> SteppedAside: microphone in use, default setting
     SteppedAside --> Checking: microphone free
     Checking --> SteppedAside: microphone in use, default setting
     Equalizing --> Unchanged: recovery keeps failing
-    Equalizing --> [*]: stop or failure
+    Equalizing --> [*]: stop, or original audio cannot be released
 ```
 
 In every state except Equalizing, the original audio plays.
@@ -202,21 +203,22 @@ This plan covers the engine and the basic equalizer. The list below is the curre
 
 ## Planning Contract
 
-**Product Contract preservation:** Changed with the owner's approval: R19 and AE9 added, and R13 and AE6 now allow an unsupported output during a call. The ADR-0002 decision moved to the end of U2. Everything else is unchanged.
+**Product Contract preservation:** Changed with the owner's approval: R19 and AE9 added, and R13 and AE6 now allow an unsupported output during a call. The ADR-0002 decision moved to the end of U2. The state diagram now matches AE1, AE2 and R19. Everything else is unchanged.
 
 ### Key Technical Decisions
 
 - KTD1. **Keep the M1 routing design, pending the U2 evidence.** One private aggregate device holds a private global tap and the default physical output, with the output as clock. If AirPods break it, the owner decides the next step before any production code exists. Governs R1, R9.
-- KTD2. **Confirm capture with an unmuted tap, then rebuild with a muting one.** Sonora plays silence while it confirms, so the original is heard only once. The second tap uses `mutedWhenTapped`, the only mode whose recovery after a kill was tested in M1. Changing the mute mode of a live tap could shorten the gap but is untested. U2 measures it, and it replaces the rebuild only if the rebuild gap bothers the owner and recovery after a kill still passes. (session-settled: user-approved — chosen over relying on permission detection: Apple documents none, so Sonora waits for real audio and says permission may be missing.) Governs R6.
-- KTD3. **Use one recovery path for every interruption.** Output, rate, wake, microphone, lost capture and stalled callbacks all release the whole session, wait for events to settle, and return to Checking. Releasing first gives the original back while Sonora decides. One developer reports taps that turn silent mid-session and recover only after a full rebuild. Coalescing also handles a call on AirPods, which can change the microphone, output and rate together. Governs R7, R10, R11, R19.
-- KTD4. **Stop retrying when recovery keeps failing.** After three muted sessions in a row without signal, Sonora stays Unchanged with a reason until the output changes, the Mac wakes or the owner asks again. This prevents repeated short silences. Governs R7, R8.
-- KTD5. **Play only a stream proven to be the tap.** The M1 rule stays: refuse a device whose own input streams are present. If U2 shows that AirPods have them, U5 requests zero input channels for that device in the aggregate and checks the resulting layout. If the layout is still ambiguous, the output is unsupported. Governs R8, R14.
+- KTD2. **Confirm capture with an unmuted tap, then rebuild with a muting one.** Sonora plays silence while it confirms, so the original is heard only once. Signal must hold for one second first, so a short notification does not mute anything. While there is no signal, Sonora stays in Checking, shows the permission hint and reopens the unmuted session from time to time, in case permission was granted. The second tap uses `mutedWhenTapped`, the only mode whose recovery after a kill was tested in M1. Changing the mute mode of a live tap could shorten the gap but is untested. U2 tests it only if the owner rejects the rebuild gap, and it replaces the rebuild only if recovery after a kill still passes. (session-settled: user-approved — chosen over relying on permission detection: Apple documents none, so Sonora waits for real audio and says permission may be missing.) Governs R6.
+- KTD3. **Use one recovery path for every interruption.** Output, rate, wake, microphone, lost capture and stalled callbacks all release the whole session, wait for events to settle, and return to Checking. Releasing first gives the original back while Sonora decides. One developer reports taps that turn silent mid-session and recover only after a full rebuild. Coalescing also handles a call on AirPods, which can change the microphone, output and rate together. If any step that releases a muting session fails, the original could stay muted while the engine looks healthy. Sonora then reports the step and ends its process, and never opens another session. Governs R7, R10, R11, R19.
+- KTD4. **Pause recovery when it keeps failing.** A failed attempt is a muting session that does not open, or that ends within 30 seconds for any reason except an owner request or a microphone. After three in a row, Sonora stays Unchanged with a reason. It tries again after 60 seconds, or sooner if the output becomes a different device, the Mac wakes or the owner asks. Thirty seconds of uninterrupted equalizing reset the count. This also stops a loop in which opening Sonora itself changes the AirPods. Governs R7, R8.
+- KTD5. **Play only a stream proven to be the tap.** The M1 rule stays: refuse a device whose own input streams are present. If AirPods have them, U2 tests a request for zero input channels for that device in the aggregate. The output is accepted only if the resulting layout holds nothing but the tap. U5 adopts this only if U2 proves it. Governs R8, R14.
 - KTD6. **Build two production modules, one C target and one executable.** `AudioRouting` holds Core Audio devices, tap and session. `AudioEngine` holds states and recovery. `RealtimeAudio` is the C callback. `SonoraCLI` is the terminal program. The planned `AudioCapture` module is dropped because one aggregate device does capture and output together. `AudioMonitoring` waits until it has real code. The engine reports state as values and does not print, so a later app can use it. M1 code is adapted, not imported. Governs R15.
 - KTD7. **Treat a microphone as in use when another process runs input on a real input device.** The process flag alone is not enough: a program reading a tap or a virtual device may also set it. Sonora excludes itself and devices known to be virtual. An unknown device counts as a microphone, which is the safe error. Governs R12.
-- KTD8. **Equalize with peaking filters and crossfade between two fixed programs.** Each band is one peaking biquad from the W3C Audio EQ Cookbook, computed in Swift and run in C. A preset change or the on/off switch prepares the idle program and crossfades to it. "Off" is a flat program, so one mechanism covers R3 and R5. Starts and planned stops fade as well. Bands at or above half the sample rate are skipped and reported, because some outputs may use low rates. Governs R1, R3, R5.
+- KTD8. **Equalize with peaking filters and crossfade between two fixed programs.** Each band is one peaking biquad from the W3C Audio EQ Cookbook, computed in Swift and run in C, both in double precision. Single precision gives a wrong level for some valid low bands. A preset change or the on/off switch prepares the idle program and crossfades to it. "Off" has flat bands and the active preset's applied preamp, so the switch changes the tone and not the level. It is therefore quieter than Sonora stopped. When two presets need different preamps, the level moves more slowly than the filters. Starts and planned stops fade as well. Bands at or above half the sample rate are skipped and reported, because some outputs may use low rates. Governs R1, R3, R5.
 - KTD9. **Prevent clipping in two steps.** The applied preamp is the lower of the preset's value and the negative of the combined band peak. Phase shifts and input above full scale can still exceed the limit, so a stereo-linked limiter with instant attack and slow release guarantees a ceiling just below full scale. Its activity is counted. A constant bound that covers every signal would reduce the volume much more. Governs R4.
 - KTD10. **A separate watchdog ends the process if the control loop hangs.** M1 showed that audio returns when the process ends. The watchdog uses a clock that stops during sleep. Stalled callbacks are a different case and use KTD3. Governs R7.
 - KTD11. **Run in the foreground from a signed app bundle, with typed commands.** M1 captured nothing from the bare executable. The launcher opens the bundle and forwards commands through standard input. Closing the terminal ends that input, which stops Sonora. The microphone setting is a start option and a command, and is not saved between runs. Governs R13, R15.
+- KTD13. **Never mute on old information.** Observation starts before the target is chosen. The output, rate, streams, microphone use and any stop request are read again immediately before each device start, and once after it. Any difference cancels the attempt through KTD3. Governs R6, R10, R12.
 - KTD12. **Confirm capture only while another process runs output.** Otherwise Sonora waits without running audio, so it does not keep the Mac or the AirPods active for nothing. Governs R6.
 
 ### High-Level Technical Design
@@ -275,10 +277,18 @@ sequenceDiagram
 | Limit | Value | Reason |
 | --- | --- | --- |
 | Silence before returning the original | 3 s | Longer than most gaps inside a song |
+| Signal needed before muting | 1 s | Same value as M1. Filters out most short sounds |
+| Reopening the unmuted session without signal | 30 s | Picks up a permission granted meanwhile |
+| Failed attempts before pausing | 3 | Limits repeated short silences |
+| Pause before trying again | 60 s | Avoids a permanent stop |
+| Stable equalizing that resets the count | 30 s | Catches loops that briefly capture signal |
 | Settling after an event | 0.5 s | Groups events from one device change |
 | Return of the equalizer after an output change | 3 s after macOS selects the output | Provisional goal for R10 |
 | Hint that permission may be missing | 5 s of silence while another process runs output | Playback may also be paused, so it is only a hint |
 | Preset crossfade | 20 ms | Short, without a click |
+| Level change between presets | 300 ms | Smooth, not a jump |
+| Stalled callback | 2 s without a call after the device starts | Well below the hang limit, so the session is rebuilt first |
+| Warm-up of new filters before a crossfade | 100 ms | Avoids a brief loss of bass |
 | Control loop hang | 10 s | Bluetooth calls into Core Audio can be slow |
 
 ### Assumptions
@@ -290,7 +300,7 @@ sequenceDiagram
 
 ### Sequencing
 
-U1 and U2 come first and use experiment code only. The owner then decides on ADR-0002. U3 and U4 need no audio hardware and can proceed together. U5, U6 and U7 follow in order. U8 closes the milestone.
+U1 and U2 come first and use experiment code only. The owner then decides on ADR-0002. U3 to U7 then follow in order. U3 and U4 need no audio hardware. U8 closes the milestone.
 
 ### Risks
 
@@ -298,8 +308,9 @@ U1 and U2 come first and use experiment code only. The owner then decides on ADR
 | --- | --- |
 | Opening an aggregate with AirPods activates their microphone and lowers quality | U2 checks it first. It is a stop condition |
 | The gap between the unmuted and muted sessions is unpleasant | Measure it in U2, then consider the alternative in KTD2 |
-| The tap lowers or changes the level on some outputs | Compare the flat program with Sonora stopped, in U2 and U8 |
+| The tap lowers or changes the level on some outputs | Compare a flat preset with Sonora stopped, in U8 |
 | A system process always holds a microphone, so Sonora never equalizes | U2 lists the processes. An exception needs the owner's approval and a recorded reason |
+| Input forwarded to the app bundle does not end when the terminal closes | U7 checks it first. The M1 launcher signals are the fallback |
 | The limiter is audible on strong presets | Count its activity, and lower the bundled preset if it works constantly |
 | Problems that need hours to appear are missed | Accepted by the owner. The report says so (R17) |
 
@@ -333,23 +344,28 @@ Tests/
   2. Add a run that confirms with an unmuted tap, rebuilds with a muting tap and records the time between them.
   3. Extend the read-only snapshot with input and output streams, sample rate, and each process that runs input or output with its devices.
   4. Record the target's streams and rate before, during and after a run.
-  5. Add the unconfirmed permission check: write a tap's own description back to it and record the returned status.
+  5. Add an option that requests zero input channels for the output, and accept that output only if the resulting layout holds nothing but the tap (KTD5).
+  6. Add a run that changes a live tap from unmuted to `mutedWhenTapped` (KTD2).
+  7. Add a bounded run that releases and reopens the muting session several times in one process, following the default output.
+  8. Add the unconfirmed permission check: write a tap's own description back to it and record the returned status.
 - **Patterns to follow:** `ExperimentCommand`, `SessionDirector` and `CleanupStack` in the experiment.
 - **Test scenarios:**
   - An unmuted run never requests playback of captured audio.
   - The rebuild starts only after signal arrives. Without signal, the run ends as inconclusive and never mutes.
   - A failure while opening the muting session releases everything and reports the step.
   - A process that runs input on Sonora's own aggregate is not listed as microphone use.
+  - An output with input streams is accepted only with the zero-input option and a layout that holds just the tap. Every other layout is refused.
+  - A failed release during the repeated run ends the run instead of opening another session.
   - Existing experiment tests still pass.
 - **Verification:** The new modes build and the deterministic tests pass. No audio has been run without the owner.
 
 ### U2. Supervised proofs and routing decision
 
 - **Goal:** Learn whether the design works with AirPods and without permission, before building on it.
-- **Requirements:** R6, R7, R9, R12, R14, R18, F1, AE1, AE2
+- **Requirements:** R6, R7, R9, R10, R11, R12, R14, R18, F1, AE1
 - **Dependencies:** U1
 - **Files:** `Documentation/M2-AUDIO-ENGINE.md`, `Documentation/ADR/ADR-0002-audio-routing.md`
-- **Approach:** Run the cases in order with the owner present and the volume low. Stop at the first stop condition in the Goal Capsule.
+- **Approach:** Run the cases in order with the owner present and the volume low. Stop at the first stop condition in the Goal Capsule. If P1 finds input streams, use the zero-input option in the other AirPods cases, starting with a silent run.
 
 | Case | Question | Evidence |
 | --- | --- | --- |
@@ -357,10 +373,12 @@ Tests/
 | P2 AirPods, unmuted and silent | Does Sonora lower their quality? | Rate and streams before and during, and what the owner hears |
 | P3 AirPods, M1 playback | Does the M1 path work on them? | Self-capture check, level ratios, discontinuities |
 | P4 Confirm, then mute | How long is the gap, and is there an echo? | Measured rebuild time and what the owner hears |
-| P5 Permission denied, unmuted | Does the music keep playing? Does the unconfirmed check report anything? | What the owner hears, returned status, same check with permission granted |
+| P5 Permission denied, unmuted | Does the music keep playing? Does the unconfirmed check report anything? | What the owner hears, returned status, same check with permission granted. Then whether an open session starts to receive sound when permission is granted |
 | P6 Microphone use | Which processes and devices appear when idle, dictating and in a call? | Snapshots, with eqMac closed and open |
 | P7 AirPods during a call | What happens to rate and channels? | Snapshots before, during and after |
 | P8 Kill on AirPods | Does the original return? | Time until the owner hears it |
+| P9 Repeated rebuild in one process | Can one process rebuild again and again? | At least ten rebuilds while switching between the three outputs, and one after sleep and wake. Signal in every session, no failed release, original audible after each |
+| P10 Live mute change, only if the owner rejects the P4 gap | Is it shorter, and does a kill still return the original? | Transition time, and time until the owner hears the original after a kill |
 
 - **Test scenarios:** Test expectation: none -- these are hardware experiments and stay outside CI.
 - **Verification:** Every case has a result or a reason for being unverified. ADR-0002 reflects the evidence, and the owner has accepted or changed it. The timing table is corrected if the measurements require it.
@@ -390,9 +408,9 @@ Tests/
 
 - **Goal:** Apply programs to live buffers safely, without clicks or clipping.
 - **Requirements:** R1, R3, R4, R5, R14, R16, AE7
-- **Dependencies:** U2
+- **Dependencies:** U3
 - **Files:** `Package.swift`, `Packages/RealtimeAudio/`, `Tests/RealtimeAudioTests/`, `Documentation/ARCHITECTURE.md`
-- **Approach:** Adapt the M1 callback and drop the marker tone. Add filters, crossfade, fade and limiter in the order of the design diagram. The control thread writes only the idle program and publishes it atomically. It waits until the callback finishes a crossfade before reusing a program. Reset a program's filter state if it becomes invalid.
+- **Approach:** Adapt the M1 callback and drop the marker tone. Add filters, crossfade, fade and limiter in the order of the design diagram. The control thread writes only the idle program and publishes it atomically. It never waits for the callback: it keeps only the latest pending program and checks later whether the crossfade finished. Releasing the session discards pending programs. New filters run on live input before their crossfade starts. Reset a program's filter state if it becomes invalid.
 - **Execution note:** Write the buffer tests first with synthetic audio.
 - **Patterns to follow:** `Experiments/AudioRouting/RealtimeCore/RealtimeCore.c` for layout checks, atomics and counters.
 - **Test scenarios:**
@@ -401,7 +419,12 @@ Tests/
   - Splitting the same audio into different buffer sizes gives the same output.
   - Covers AE7. A full-scale signal through a 24 dB bass boost never exceeds the ceiling, including a phase-shifted worst case and input at 1.09.
   - Switching a preset or turning the equalizer off during a sine causes no sample step larger than a stated bound.
+  - Turning the equalizer off keeps the active preset's level at frequencies its bands do not touch.
+  - Between presets with different preamps, the level changes no faster than the stated limit.
   - A second change requested during a crossfade is applied afterwards, and the last request wins.
+  - A 20 Hz, Q 20, 24 dB band at 192 kHz matches the level that U3 predicts.
+  - Switching between two copies of the same bass program causes no audible dip, within a stated limit.
+  - If callbacks stop before or during a crossfade, the control side still returns at once and can release.
   - Start and planned stop fade from and to exact silence.
   - NaN and infinite input give finite output, and later valid audio plays normally.
   - An unexpected layout or frame count gives silence and one stop request.
@@ -417,15 +440,17 @@ Tests/
 - **Approach:**
   1. Adapt the output policy, stream layout, property access and ordered cleanup from M1.
   2. Open a session as confirming (unmuted) or equalizing (muting), per KTD2.
-  3. Report events as values: default output, rate, streams, disconnection, wake and microphone use.
-  4. Apply KTD5 and KTD7 with the U2 evidence.
+  3. Report events as values: default output, rate, streams, disconnection, wake, microphone use, and whether another process runs output. This observation continues while no session is open.
+  4. Apply KTD5, KTD7, KTD12 and KTD13 with the U2 evidence.
+  5. Keep callback memory until the callback and listeners are confirmed removed. If they are not, never free it.
 - **Test scenarios:**
   - Built-in, wired and AirPods descriptions recorded in U2 are accepted. eqMac, virtual, aggregate and unknown devices are refused with a reason.
   - A device with its own input streams follows KTD5 and is refused if the tap is ambiguous.
   - A mono output is refused with a reason.
   - Input by another process on a microphone counts as use. Input by Sonora or on a known virtual device does not. An unknown device does.
+  - Another process that starts or stops output, or exits, produces an event. Sonora's own output does not.
   - A failure at each opening step releases the earlier steps in reverse order.
-  - A failed release step is reported, and the remaining steps still run.
+  - A failed release step is reported, the remaining steps still run, and the result tells the engine that release failed.
 - **Verification:** Deterministic tests pass on a machine without audio devices. Hardware behavior is checked in U8.
 
 ### U6. Engine states and recovery
@@ -434,7 +459,7 @@ Tests/
 - **Requirements:** R3, R6, R7, R8, R10, R11, R12, R13, R19, F1, F2, F3, AE1, AE2, AE3, AE4, AE5, AE6, AE9
 - **Dependencies:** U3, U5
 - **Files:** `Package.swift`, `Packages/AudioEngine/`, `Tests/AudioEngineTests/`, `Documentation/ARCHITECTURE.md`
-- **Approach:** Keep the decisions in a value type that receives events and elapsed time and returns the next state and actions. A thin controller performs the actions and feeds the watchdog (KTD10). Follow KTD3, KTD4 and KTD12. Recalculate the program when the sample rate changes.
+- **Approach:** Keep the decisions in a value type that receives events and elapsed time and returns the next state and actions. A thin controller performs the actions and feeds the watchdog (KTD10). Follow KTD2, KTD3, KTD4, KTD12 and KTD13. Recalculate the program when the sample rate changes.
 - **Execution note:** Write the state tests first. They need neither audio nor a clock.
 - **Test scenarios:**
   - Covers F1 / AE2. Nothing plays, so no session opens. Playback starts, signal is confirmed, and only then a muting session opens.
@@ -446,8 +471,13 @@ Tests/
   - A microphone already in use at start leads to stepping aside, without muting first.
   - Changing the setting during a call takes effect at once.
   - Covers AE9. Silence for the limit returns the original. Shorter silence does not.
-  - Three muted sessions without signal lead to Unchanged. An output change, wake or owner request allows a new attempt, and a successful session resets the count.
-  - A stalled callback causes a release. A wake event causes one recovery.
+  - A sound shorter than one second never opens a muting session.
+  - Three failed attempts lead to Unchanged, including when each one captured signal before a rate or stall event.
+  - A pause, a different output, a wake or an owner request allows a new attempt. A rate change on the same output does not. Thirty stable seconds reset the count.
+  - An output, rate, microphone or stop event between confirmation and muting, or while a session opens, prevents or ends that session.
+  - A failed release leads to process exit and never to a new session.
+  - Without signal, the unmuted session reopens on schedule and signal then leads to equalizing.
+  - A stalled callback causes a release before the watchdog fires, also during a preset change. A wake event causes one recovery.
   - An unsupported output gives a reason, and the next supported output resumes.
   - Turning the equalizer off and on, or changing the preset while not equalizing, applies at the next start.
   - A stop request from every state ends with the session released.
@@ -460,12 +490,13 @@ Tests/
 - **Requirements:** R2, R3, R7, R13, R15, R16
 - **Dependencies:** U6
 - **Files:** `Package.swift`, `Apps/SonoraCLI/`, `Presets/bass-boost.json`, `Tests/PresetManagerTests/`, `Tests/AudioEngineTests/`, `AGENTS.md`, `README.md`, `Documentation/ARCHITECTURE.md`
-- **Approach:** Follow KTD11. Commands cover preset, equalizer on and off, microphone setting, status and stop. Status shows the state, reason, output, skipped bands and limiter activity. The program reads the preset file, and `PresetManager` decodes it. The preset uses a wide low boost, and the owner tunes it by ear in U8 within the existing format.
+- **Approach:** Follow KTD11. Commands cover preset, equalizer on and off, microphone setting, status and stop. Status, and a summary on stop, show the state, reason, output, skipped bands, limiter activity, clipped samples and discontinuities. A documented test option simulates a control-loop hang, as in M1. The program reads the preset file, and `PresetManager` decodes it. The preset uses a wide low boost, and the owner tunes it by ear in U8 within the existing format.
 - **Patterns to follow:** `Experiments/AudioRouting/run.sh` for the bundle, signature, single instance and forced stop. `Experiments/AudioRouting/test-launcher.py` for launcher checks.
 - **Test scenarios:**
   - The bundled preset decodes, has a positive low-frequency gain and needs a negative applied preamp.
   - Each valid command maps to one engine request. An unknown command explains the valid ones and changes nothing.
   - A missing, malformed or invalid preset gives a specific message, and the current preset keeps playing.
+  - The hang option is off by default, and status includes every counter that U8 needs.
   - End of input requests a clean stop.
   - With a stand-in program, closing the terminal, interrupting and a hang each end the process.
 - **Verification:** A clean checkout reaches a working start using only the guide. The bundle shows its own permission prompt.
@@ -481,12 +512,12 @@ Tests/
 | Case | Passes when |
 | --- | --- |
 | S1 Bass preset on speakers, wired headphones and AirPods | The owner hears clearly stronger bass without distortion on both headphones, and playback works on the speakers |
-| S2 Flat program compared with Sonora stopped | The owner hears no change in level or tone |
+| S2 Flat preset with a 0 dB preamp compared with Sonora stopped | The owner hears no change in level or tone |
 | S3 Equalizer on and off, and preset changes | No click or jump |
 | S4 Strong preset with loud music | Clipped samples stay at zero |
 | S5 Switching between all three outputs, and unplugging | The equalizer returns within the limit, without a restart |
 | S6 Rate change | The equalizer returns without a restart |
-| S7 Pause for a minute, then resume | Music is audible at once, and then equalized |
+| S7 Start with nothing playing, play, pause for a minute and resume | Nothing is muted while waiting. The equalizer starts after playback does. After the pause, music is audible at once and then equalized |
 | S8 Call and dictation, with the default setting | Both work as without Sonora, and then the equalizer returns |
 | S9 Call with the setting to stay on | Equalized, or unchanged with a reason |
 | S10 Sleep and wake | The equalizer returns without a restart |
@@ -505,7 +536,7 @@ Tests/
 | --- | --- | --- |
 | `swift package resolve`, `swift build`, `swift test` | U1, U3 to U7 | All succeed from a clean build, including existing tests |
 | Existing CI workflow, unchanged | Pull request | Passes without audio devices or permission |
-| Supervised proofs P1 to P8 | U2 | Each has a result or a reason, and the owner has decided on ADR-0002 |
+| Supervised proofs P1 to P10 | U2 | Each has a result or a reason, and the owner has decided on ADR-0002 |
 | Supervised session S1 to S13 | U8 | S1 to S12 pass. S13 passes or its limits are reported |
 | `/sonora-review` and an independent Codex audit | Whole change | Valid blocking findings are fixed, and rejected ones have a reason |
 
