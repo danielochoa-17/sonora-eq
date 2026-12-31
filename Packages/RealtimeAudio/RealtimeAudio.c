@@ -15,8 +15,8 @@ const float RACeiling = 0.98855309f;
 const float RASignalThreshold = 0.0005f;
 
 static const double kShortestWarmUpSeconds = 0.1;
-/// Only extreme presets need more, such as several boosts at 20 Hz with a Q of 20.
-static const double kLongestWarmUpSeconds = 10;
+/// A longer preparation, which only extreme presets need, gives way to a newer request.
+static const double kLongWarmUpSeconds = 10;
 /// New filters are heard when 1% of their start-up error is left: ln(100).
 static const double kSettledTimeConstants = 4.6;
 static const double kCrossfadeSeconds = 0.02;
@@ -151,11 +151,19 @@ static bool isUsable(const RAProgram *program) {
 }
 
 static uint32_t framesIn(double seconds, double sampleRate) {
-    return (uint32_t)fmax(1, round(seconds * sampleRate));
+    return (uint32_t)fmin(UINT32_MAX, fmax(1, round(seconds * sampleRate)));
+}
+
+static bool isStereo(RAChannel left, RAChannel right, uint32_t bufferCount) {
+    return left.buffer < bufferCount && right.buffer < bufferCount
+        && left.channel < left.channelCount && right.channel < right.channelCount
+        && (left.buffer != right.buffer || left.channel != right.channel);
 }
 
 RAProcessor *RAProcessorCreate(double sampleRate, RARoute route, const RAProgram *program) {
-    if (!isfinite(sampleRate) || sampleRate < 1000 || sampleRate > 1e6 || !isUsable(program)) {
+    if (!isfinite(sampleRate) || sampleRate < 1000 || sampleRate > 1e6 || !isUsable(program)
+        || !isStereo(route.inputLeft, route.inputRight, route.inputBufferCount)
+        || !isStereo(route.outputLeft, route.outputRight, route.outputBufferCount)) {
         return NULL;
     }
     RAProcessor *processor = calloc(1, sizeof(RAProcessor));
@@ -278,7 +286,7 @@ static void raisePeak(_Atomic float *peak, float value) {
 static void recordOnce(_Atomic uint64_t *time, uint64_t ticks) {
     // Only the callback writes, so a separate read and write cannot race.
     if (atomic_load_explicit(time, memory_order_relaxed) == 0) {
-        atomic_store_explicit(time, ticks, memory_order_relaxed);
+        atomic_store_explicit(time, ticks, memory_order_release);
     }
 }
 
@@ -339,8 +347,8 @@ bool RAIsWithin(uint64_t start, uint64_t now, uint64_t limit) {
     return start != 0 && limit > 0 && elapsed <= limit;
 }
 
-/// Returns whether captured audio may play. A lost muter is final, like a layout fault.
-static bool originalIsMuted(RAProcessor *processor) {
+/// Returns whether captured audio may play.
+static bool originalIsMuted(const RAProcessor *processor) {
     const RAProcessor *muter = atomic_load_explicit(&processor->muter, memory_order_acquire);
     if (muter == NULL) {
         return true;
@@ -356,13 +364,16 @@ static bool originalIsMuted(RAProcessor *processor) {
     const uint64_t first = atomic_load_explicit(&muter->firstCallbackTicks, memory_order_relaxed);
     const uint64_t signal = atomic_load_explicit(&muter->firstSignalTicks, memory_order_relaxed);
     const uint64_t now = mach_absolute_time();
-    if (RAIsWithin(last, now, maximumAge)
+    return RAIsWithin(last, now, maximumAge)
         && RAIsWithin(first, signal != 0 ? signal : now, signalLimit)
-        && !atomic_load_explicit(&muter->stopRequested, memory_order_acquire)) {
-        return true;
-    }
+        && !atomic_load_explicit(&muter->stopRequested, memory_order_acquire);
+}
+
+/// Stops playback for good, like a layout fault. The original may be back already, so there is no
+/// time to fade. The output must be silent before this call, because it confirms the silence.
+static void loseMuter(RAProcessor *processor) {
+    processor->fadePosition = 0;
     atomic_store_explicit(&processor->muterLost, true, memory_order_release);
-    return false;
 }
 
 static float cleanSample(float sample, uint64_t *rejected) {
@@ -419,8 +430,7 @@ static void takeProgram(RAProcessor *processor) {
         settling += timeConstant(&next->program.filters[index], processor->sampleRate);
     }
     startPhase(processor, PhasePreparing,
-               fmin(kLongestWarmUpSeconds,
-                    fmax(kShortestWarmUpSeconds, settling * kSettledTimeConstants)));
+               fmax(kShortestWarmUpSeconds, settling * kSettledTimeConstants));
 }
 
 static double runFilters(Voice *voice, uint32_t channel, double sample) {
@@ -507,19 +517,19 @@ static float outputSample(double sample) {
     return fmaxf(-RACeiling, fminf(RACeiling, (float)sample));
 }
 
-/// Returns whether the whole buffer is silent because nothing should play.
-static bool render(RAProcessor *processor, uint64_t start, const ChannelView input[kChannels],
-                   const ChannelView output[kChannels]) {
+static void render(RAProcessor *processor, uint64_t start, const ChannelView input[kChannels],
+                   const ChannelView output[kChannels], AudioBufferList *outputList) {
     const uint64_t request
         = atomic_load_explicit(&processor->audibleRequest, memory_order_acquire);
     bool plays = request & 1;
     if ((plays || processor->fadePosition > 0) && !originalIsMuted(processor)) {
-        // The original may be back already, so there is no time to fade.
-        processor->fadePosition = 0;
+        loseMuter(processor);
         plays = false;
     }
     const bool isSilent = !plays && processor->fadePosition == 0;
-    if (processor->phase == PhaseStable) {
+    if (processor->phase == PhaseStable
+        || (processor->phase == PhasePreparing
+            && processor->phaseLength > framesIn(kLongWarmUpSeconds, processor->sampleRate))) {
         takeProgram(processor);
     }
     uint64_t rejected = 0;
@@ -564,6 +574,12 @@ static bool render(RAProcessor *processor, uint64_t start, const ChannelView inp
     if (!isfinite(processor->limiterGain)) {
         processor->limiterGain = 1;
     }
+    if (!isSilent && !originalIsMuted(processor)) {
+        // The muter failed meanwhile.
+        silence(outputList);
+        outputPeak = 0;
+        loseMuter(processor);
+    }
     raisePeak(&processor->inputPeak, inputPeak);
     raisePeak(&processor->outputPeak, outputPeak);
     if (inputPeak >= RASignalThreshold) {
@@ -577,7 +593,6 @@ static bool render(RAProcessor *processor, uint64_t start, const ChannelView inp
     if (isSilent) {
         atomic_store_explicit(&processor->silentRequest, request, memory_order_release);
     }
-    return isSilent;
 }
 
 static void recordFrames(RAProcessor *processor, uint32_t frames) {
@@ -611,28 +626,27 @@ OSStatus RAProcessorIOProc(AudioObjectID device,
 
     const RARoute *route = &processor->route;
     ChannelView inputs[kChannels], outputs[kChannels];
+    // Empty buffers are a fault too, or they could keep a muter that captures nothing alive.
     const bool usable = input->mNumberBuffers == route->inputBufferCount
         && output->mNumberBuffers == route->outputBufferCount
         && viewChannel(input, route->inputLeft, &inputs[0])
         && viewChannel(input, route->inputRight, &inputs[1])
         && viewChannel(output, route->outputLeft, &outputs[0])
         && viewChannel(output, route->outputRight, &outputs[1])
+        && outputs[0].frames > 0
         && inputs[0].frames == outputs[0].frames
         && inputs[1].frames == outputs[0].frames
         && outputs[1].frames == outputs[0].frames;
 
     if (usable) {
         // Another processor may play because this one runs, so only a valid callback counts.
-        recordOnce(&processor->firstCallbackTicks, start);
+        // The first time tells the control thread that the last one is available.
         atomic_store_explicit(&processor->lastCallbackTicks, start, memory_order_release);
+        recordOnce(&processor->firstCallbackTicks, start);
         const uint32_t frames = outputs[0].frames;
         track(&processor->inputTimeline, inputTime, frames, &processor->inputDiscontinuities);
         track(&processor->outputTimeline, outputTime, frames, &processor->outputDiscontinuities);
-        if (!render(processor, start, inputs, outputs) && !originalIsMuted(processor)) {
-            // The muter failed meanwhile.
-            silence(output);
-            processor->fadePosition = 0;
-        }
+        render(processor, start, inputs, outputs, output);
         recordFrames(processor, frames);
     } else {
         add(&processor->layoutFaults, 1);

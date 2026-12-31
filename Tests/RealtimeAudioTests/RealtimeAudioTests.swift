@@ -164,6 +164,45 @@ final class RealtimeAudioTests: XCTestCase {
         assertSteady(output, amplitude: 0.5, period: 400, tolerance: 0.01)
     }
 
+    /// These two presets shift a 1 kHz tone in opposite directions, so it dips while they mix.
+    func testChangeBetweenCommonBoostsHasASmallDip() throws {
+        let harness = try ProcessorHarness(RAProgram([(500, 6, 1)]))
+        harness.start()
+        let input = sine(1000, amplitude: 0.5, count: 48_000)
+        let before = amplitude(harness.play(input).suffix(4800))
+        harness.set(try RAProgram([(2000, 6, 1)]))
+        let output = harness.play(input)
+        XCTAssertEqual(harness.stats.activeProgram, 2)
+        assertSteady(output, amplitude: Float(before), period: 48, tolerance: 0.07)
+    }
+
+    /// Together, these bands need about 17 s to settle.
+    func testSlowProgramSettlesOrGivesWay() throws {
+        let rate = 1000.0
+        let slow = try RAProgram([(20, 24, 20), (21, 24, 20), (22, 24, 20)], sampleRate: rate)
+        let harness = try ProcessorHarness(.flat(), sampleRate: rate)
+        harness.start()
+        harness.set(slow)
+        var played = 0
+        while harness.stats.activeProgram == 1, played < 60_000 {
+            harness.play(sine(20, amplitude: 0.5, count: 50, sampleRate: rate), bufferSize: 50)
+            played += 50
+        }
+        let first = amplitude(
+            harness.play(sine(20, amplitude: 0.5, count: 50, sampleRate: rate))[...]
+        )
+        let settled = harness.play(sine(20, amplitude: 0.5, count: 60_000, sampleRate: rate))
+        XCTAssertEqual(first / amplitude(settled.suffix(50)), 1, accuracy: 0.02)
+
+        let other = try ProcessorHarness(.flat(), sampleRate: rate)
+        other.start()
+        other.set(slow)
+        other.play([Float](repeating: 0.5, count: 512))
+        other.set(.flat(level: 0.5))
+        other.play([Float](repeating: 0.5, count: 1024))
+        XCTAssertEqual(other.stats.activeProgram, 3)
+    }
+
     func testLastRequestWins() throws {
         // The preparation takes 4800 frames and the crossfade 14,400.
         for elapsed in [512, 10_240] {
@@ -239,6 +278,23 @@ final class RealtimeAudioTests: XCTestCase {
         }
     }
 
+    func testRejectsRoutesThatAreNotStereo() {
+        let left = RAChannel(buffer: 0, channel: 0, channelCount: 2)
+        let right = RAChannel(buffer: 0, channel: 1, channelCount: 2)
+        let outside = RAChannel(buffer: 0, channel: 2, channelCount: 2)
+        let missing = RAChannel(buffer: 1, channel: 1, channelCount: 2)
+        for other in [left, outside, missing] {
+            for (input, output) in [(other, right), (right, other)] {
+                var program = RAProgram.flat()
+                let route = RARoute(
+                    inputBufferCount: 1, outputBufferCount: 1, inputLeft: left, inputRight: input,
+                    outputLeft: left, outputRight: output
+                )
+                XCTAssertNil(RAProcessorCreate(48_000, route, &program))
+            }
+        }
+    }
+
     // MARK: - Start and stop
 
     func testFadesFromAndToExactSilence() throws {
@@ -308,6 +364,7 @@ final class RealtimeAudioTests: XCTestCase {
             ([(2, [0.5, 0.5])], good),
             (good + good, good),
             (good, good + good),
+            ([(2, [])], [(2, [])]),
             // One and a half frames.
             ([(2, [0.5, 0.5, 0.5])], [(2, [0.5, 0.5])]),
         ]
@@ -336,14 +393,27 @@ final class RealtimeAudioTests: XCTestCase {
 
     /// The cuts leave tiny values that the boosts multiply again. Clearing them would be heard.
     func testCuttingAndBoostingATinySignalKeepsItTiny() throws {
-        let bands = Array(repeating: (frequency: 1000.0, gain: -24.0, q: 1.0), count: 14)
-            + Array(repeating: (frequency: 1000.0, gain: 24.0, q: 1.0), count: 14)
-        let harness = try ProcessorHarness(RAProgram(bands))
+        let cuts = try RAProgram(Array(repeating: (1000, -24, 1), count: 14))
+        let boosts = try RAProgram(Array(repeating: (1000, 24, 1), count: 14))
+        let harness = try ProcessorHarness(cuts.followed(by: boosts))
         harness.start()
         var input = [Float](repeating: 0, count: 48_000)
         input[0] = 1e-12
         let output = harness.play(input, bufferSize: 128)
         XCTAssertLessThan(output.map(abs).max() ?? .infinity, 1e-6)
+    }
+
+    /// Rounding errors must not grow into noise after the sound ends.
+    func testManyCancellingBandsStaySilentAfterASound() throws {
+        let bands = Array(repeating: (frequency: 60.0, gain: -24.0, q: 1.0), count: 16)
+            + Array(repeating: (frequency: 60.0, gain: 24.0, q: 1.0), count: 16)
+        let harness = try ProcessorHarness(RAProgram(bands))
+        harness.start()
+        var input = [Float](repeating: 0, count: 48_000)
+        input[0] = 0.5
+        let output = harness.play(input)
+        XCTAssertEqual(output[0], 0.5, accuracy: 0.01)
+        XCTAssertLessThan(output.dropFirst().map(abs).max() ?? .infinity, 1e-6)
     }
 
     // MARK: - Muter

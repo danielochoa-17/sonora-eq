@@ -178,6 +178,22 @@ extension RAProgram {
         }
     }
 
+    /// The filters of both programs, in that order, at full level.
+    func followed(by other: RAProgram) -> RAProgram {
+        var result = self
+        result.preamp = 1
+        result.filterCount += other.filterCount
+        withUnsafeBytes(of: other.filters) { source in
+            withUnsafeMutableBytes(of: &result.filters) { target in
+                let start = Int(filterCount) * MemoryLayout<RAFilter>.stride
+                let size = Int(other.filterCount) * MemoryLayout<RAFilter>.stride
+                UnsafeMutableRawBufferPointer(rebasing: target[start..<start + size])
+                    .copyMemory(from: UnsafeRawBufferPointer(rebasing: source[..<size]))
+            }
+        }
+        return result
+    }
+
     /// No filters, at a linear level.
     static func flat(level: Double = 1) -> RAProgram {
         var program = RAProgram()

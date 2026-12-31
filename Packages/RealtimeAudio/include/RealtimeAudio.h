@@ -80,7 +80,7 @@ extern const float RASignalThreshold;
 
 /// Starts silent. One control thread may call the functions below while the callback runs.
 ///
-/// Returns NULL if the sample rate or program is invalid, or memory is unavailable.
+/// Returns NULL if the sample rate, route or program is invalid, or memory is unavailable.
 RAProcessor *_Nullable RAProcessorCreate(double sampleRate, RARoute route,
                                          const RAProgram *program);
 /// Call only after the device has stopped calling the callback.
@@ -88,8 +88,12 @@ void RAProcessorDestroy(RAProcessor *processor);
 
 /// Changes to another program without a click or a jump in level. It never waits.
 ///
-/// The change starts when the new filters have settled: 0.1 s for most programs, and up to 10 s
-/// for very narrow filters at low frequencies.
+/// The change starts when the new filters have settled: 0.1 s for most programs, and
+/// several seconds for very narrow filters at low frequencies. A change that needs more than 10 s
+/// is dropped if a newer one arrives.
+///
+/// The old and new sound are mixed for 20 ms, or 300 ms if their levels differ. Strong filters
+/// shift the phase, so tones between two very different programs can dip during that time.
 ///
 /// A program that has not started is replaced, so the last request wins. Returns the number that
 /// `activeProgram` will reach, or 0 if the program is invalid.
@@ -98,15 +102,15 @@ uint64_t RAProcessorSetProgram(RAProcessor *processor, const RAProgram *program)
 /// Fades in, or fades out to exact silence. It never waits.
 void RAProcessorSetAudible(RAProcessor *processor, bool audible);
 /// Whether a whole buffer was silent after the last request to stop, or a layout fault or a lost
-/// muter ended playback. It stays false if the device stops calling the callback, so do not wait without a
-/// limit.
+/// muter ended playback. It stays false if the device stops calling the callback, so do not wait
+/// without a limit.
 bool RAProcessorIsSilent(const RAProcessor *processor);
 
 /// Lets `processor` play only while `muter`, which mutes the original sound, keeps running.
 /// Call before making it audible. `muter` must live as long as `processor`.
 ///
-/// Playback stops at once and for good if the last valid callback of `muter` is older than `maximumAge`
-/// seconds, if it captured no signal within `signalLimit` seconds of its first callback, or if it
+/// Playback stops at once and for good if the last valid callback of `muter` is older than
+/// `maximumAge` seconds, if it captured no signal within `signalLimit` seconds of its first callback, or if it
 /// had a layout fault.
 void RAProcessorRequireMuter(RAProcessor *processor, const RAProcessor *muter, double maximumAge,
                              double signalLimit);
