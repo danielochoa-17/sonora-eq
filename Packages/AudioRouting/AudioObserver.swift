@@ -55,7 +55,7 @@ public final class AudioObserver: @unchecked Sendable {
     /// By object, so that only new outputs and processes get a listener.
     private var objectListeners: [ObservedObject: [Listener]] = [:]
     private var wakeListener: WakeListener?
-    private var isReadPending = false
+    private var pendingReading: DispatchTime?
 
     /// - Parameter report: Receives each change, on a private queue. It may call `stop`, but must
     ///   not wait for a thread that could be calling this observer. After a failed reading it
@@ -102,6 +102,7 @@ public final class AudioObserver: @unchecked Sendable {
 
     private func clear() {
         last = nil
+        pendingReading = nil
         wakeListener = nil
         objectListeners = [:]
         systemListeners = []
@@ -121,11 +122,13 @@ public final class AudioObserver: @unchecked Sendable {
 
     /// Several notifications usually arrive together, and one reading covers them.
     private func scheduleReading(after seconds: Double) {
-        guard last != nil, !isReadPending else { return }
-        isReadPending = true
-        queue.asyncAfter(deadline: .now() + seconds) { [weak self] in
-            guard let self else { return }
-            isReadPending = false
+        let time = DispatchTime.now() + seconds
+        // An earlier reading replaces a later one, so that a retry never delays a notification.
+        guard last != nil, pendingReading.map({ time < $0 }) ?? true else { return }
+        pendingReading = time
+        queue.asyncAfter(deadline: time) { [weak self] in
+            guard let self, pendingReading == time else { return }
+            pendingReading = nil
             readChanges()
         }
     }
@@ -175,9 +178,13 @@ public final class AudioObserver: @unchecked Sendable {
             let restart = AudioProperty(
                 AudioSystem.object, kAudioHardwarePropertyServiceRestarted
             )
-            systemListeners = try Self.systemProperties.map {
+            // First, because a restart removes the listeners that were added before it.
+            let restartListener = try Listener(restart, queue: queue) { [weak self] in
+                self?.serviceRestarted()
+            }
+            systemListeners = try [restartListener] + Self.systemProperties.map {
                 try listen(to: AudioProperty(AudioSystem.object, $0))
-            } + [Listener(restart, queue: queue) { [weak self] in self?.serviceRestarted() }]
+            }
         }
         var isComplete = true
         var current: Set<ObservedObject> = []

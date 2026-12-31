@@ -146,11 +146,34 @@ final class RoutingSessionTests: XCTestCase {
         XCTAssertFalse(session.playWhenMuted())
         XCTAssertEqual(hardware.runCallback(0, sample: 0.5), 0)
 
-        XCTAssertEqual(hardware.runCallback(1, sample: 0.5), 0)
+        // The first callback is enough. Waiting for its first sound would lengthen the gap.
+        XCTAssertEqual(hardware.runCallback(1, sample: 0), 0)
         XCTAssertTrue(session.playWhenMuted())
         XCTAssertGreaterThan(hardware.runCallback(0, sample: 0.5), 0)
         XCTAssertEqual(session.read()?.hasFault, false)
         XCTAssertTrue(session.release().isEmpty)
+    }
+
+    func testFaultBeforeMutingLeavesTheOriginalAudible() throws {
+        let session = try open()
+        hardware.runCallback(0, sample: 0.5, inputBuffers: 0)
+        XCTAssertThrowsError(try session.mute { true }) { error in
+            guard case SessionOpeningError.cancelled = error else { return XCTFail("\(error)") }
+        }
+        XCTAssertFalse(hardware.steps.contains("start 4"))
+        XCTAssertTrue(session.release().isEmpty)
+    }
+
+    func testFaultOfEitherCallbackPreventsPlayback() throws {
+        for faulty in [0, 1] {
+            let hardware = FakeHardware()
+            let session = try open(hardware)
+            try session.mute { true }
+            hardware.runCallback(1, sample: 0.5)
+            hardware.runCallback(faulty, sample: 0.5, inputBuffers: 0)
+            XCTAssertFalse(session.playWhenMuted())
+            XCTAssertTrue(session.release().isEmpty)
+        }
     }
 
     func testLostMuterIsAFault() throws {
