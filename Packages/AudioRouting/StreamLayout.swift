@@ -43,7 +43,6 @@ struct StreamLayout: Equatable, Sendable {
         return RARoute(
             inputBufferCount: UInt32(inputChannels.count),
             outputBufferCount: UInt32(outputChannels.count),
-            outputChannelCount: UInt32(outputChannels.reduce(0, +)),
             inputLeft: input.left, inputRight: input.right,
             outputLeft: output.left, outputRight: output.right
         )
