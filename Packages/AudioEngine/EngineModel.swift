@@ -20,7 +20,7 @@ struct EngineModel {
         /// Unknown conditions for this long end a session, because a microphone could have
         /// started. Shorter times are normal while a device changes.
         static let unreliable = 1.0
-        /// Wireless headphones change their rate up to this long after a call starts or ends.
+        /// Wireless headphones change up to this long before or after a call starts or ends.
         static let callChange = 5.0
         /// Groups the events of one change.
         static let settling = 0.5
@@ -97,7 +97,7 @@ struct EngineModel {
     private struct Confirming {
         let start: Double
         var signalStart: Double?
-        /// Whether the latest reading completed the time that a signal must last.
+        /// Whether the signal lasted long enough, as of the latest reading.
         var isConfirmed = false
         var lastReading: Double
         var progress: Progress
@@ -134,9 +134,9 @@ struct EngineModel {
     private var settledAt: Double?
     /// Since when the conditions are unknown, or nil if they are known.
     private var unknownSince: Double?
-    /// Whether the device of a new session changed. It is a failure unless a call explains it,
-    /// which is known only after the events settle.
-    private var hasUnexplainedChange = false
+    /// The attempts before the first of several recent failures. A call that starts or ends soon
+    /// after them explains them.
+    private var beforeFailures: (attempts: Attempts, time: Double)?
     /// When another application last started or stopped using a microphone.
     private var lastCallChange: Double?
     private var isStopping = false
@@ -180,8 +180,11 @@ struct EngineModel {
         conditions = new
         unknownSince = nil
         if events.contains(.microphoneStarted) || events.contains(.microphoneStopped) {
-            // The rate often changes just before the recording starts.
-            hasUnexplainedChange = false
+            // The device often changes just before the recording starts.
+            if let beforeFailures, now - beforeFailures.time < Limit.callChange {
+                attempts = beforeFailures.attempts
+            }
+            beforeFailures = nil
             lastCallChange = now
         }
         if events.contains(.outputChanged) {
@@ -190,7 +193,7 @@ struct EngineModel {
             interrupt(at: now)
         } else if events.contains(.formatChanged) {
             refused = nil
-            if isNewSession(at: now) { noteDeviceChange(at: now) }
+            if isNewSession(at: now) { countFailure(at: now) }
             interrupt(at: now)
         } else if events.contains(.microphoneStarted) || events.contains(.microphoneStopped) {
             // These usually come with changes of rate or output.
@@ -210,9 +213,13 @@ struct EngineModel {
             state.progress.update(reading.captureCallbacks, at: now)
             // After a gap, the peak could come from any moment in it.
             if now - state.lastReading > Limit.readingGap { state.signalStart = nil }
+            // A mute must not start without knowing the conditions either.
+            let hasSignal = reading.hasSignal && unknownSince == nil
+            state.signalStart = hasSignal ? state.signalStart ?? now : nil
+            // The peak can come from any moment since the previous reading.
+            state.isConfirmed
+                = state.signalStart.map { state.lastReading - $0 >= Limit.signal } ?? false
             state.lastReading = now
-            state.signalStart = reading.hasSignal ? state.signalStart ?? now : nil
-            state.isConfirmed = state.signalStart.map { now - $0 >= Limit.signal } ?? false
             session = .confirming(state)
             if reading.hasFault || now - state.progress.time >= Limit.stall {
                 countFailure(at: now)
@@ -268,7 +275,7 @@ struct EngineModel {
         case .cancelled:
             break
         case .deviceChanged:
-            noteDeviceChange(at: now)
+            countFailure(at: now)
         case .unsupported(let reason):
             refused = conditions.output.map { ($0, reason) }
         }
@@ -280,14 +287,7 @@ struct EngineModel {
     private mutating func allowAttempts() {
         attempts = .allowed(failures: 0)
         refused = nil
-        hasUnexplainedChange = false
-    }
-
-    private mutating func noteDeviceChange(at now: Double) {
-        // Limited in time, because a session that changes its own device would otherwise reopen
-        // forever during a call.
-        if let lastCallChange, now - lastCallChange < Limit.callChange { return }
-        hasUnexplainedChange = true
+        beforeFailures = nil
     }
 
     /// Whether a session is open and has not played long enough to show that it works.
@@ -300,6 +300,14 @@ struct EngineModel {
     }
 
     private mutating func countFailure(at now: Double) {
+        // The change that ended a session can also arrive as an event before the release.
+        if pending == .release { return }
+        // Limited in time, because a session that changes its own device would otherwise reopen
+        // forever during a call.
+        if let lastCallChange, now - lastCallChange < Limit.callChange { return }
+        if beforeFailures.map({ now - $0.time >= Limit.callChange }) ?? true {
+            beforeFailures = (attempts, now)
+        }
         switch attempts {
         case .allowed(let failures) where failures + 1 < Limit.failures:
             attempts = .allowed(failures: failures + 1)
@@ -314,6 +322,7 @@ struct EngineModel {
     private mutating func interrupt(at now: Double) {
         settledAt = now + Limit.settling
         if case .closed = session { return }
+        status = .checking(.settling)
         pending = .release
     }
 
@@ -332,14 +341,13 @@ struct EngineModel {
         settledAt = nil
         if let unknownSince {
             guard case .closed = session else {
-                return now - unknownSince >= Limit.unreliable ? .release : keepGoing(at: now)
+                guard now - unknownSince >= Limit.unreliable else { return keepGoing(at: now) }
+                // The session itself could make the readings fail.
+                if isNewSession(at: now) { countFailure(at: now) }
+                return .release
             }
             status = .checking(.settling)
             return nil
-        }
-        if hasUnexplainedChange {
-            hasUnexplainedChange = false
-            countFailure(at: now)
         }
         return keepGoing(at: now)
     }

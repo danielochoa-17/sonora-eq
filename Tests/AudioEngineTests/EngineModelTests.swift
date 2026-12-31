@@ -13,7 +13,7 @@ final class EngineModelTests: XCTestCase {
 
         run.send(.conditions(.make()))
         XCTAssertEqual(run.actions, [.open])
-        run.pass(0.9, signal: true)
+        run.pass(1, signal: true)
         XCTAssertEqual(run.actions, [.open])
         run.pass(0.3, signal: true)
         XCTAssertEqual(run.actions, [.open, .mute])
@@ -29,7 +29,7 @@ final class EngineModelTests: XCTestCase {
         run.pass(100)
         // It reopens every 30 s, which is not a failure.
         XCTAssertEqual(run.actions, [.open] + [.release, .open, .release, .open, .release, .open])
-        run.pass(1.2, signal: true)
+        run.pass(1.3, signal: true)
         XCTAssertEqual(run.actions.last, .mute)
     }
 
@@ -47,9 +47,9 @@ final class EngineModelTests: XCTestCase {
         var run = Run(.make())
         run.pass(0.2, signal: true)
         run.wait(1)
-        run.pass(0.1, signal: true)
+        run.pass(0.6, signal: true)
         XCTAssertEqual(run.actions, [.open])
-        run.pass(1.1, signal: true)
+        run.pass(1.2, signal: true)
         XCTAssertEqual(run.actions, [.open, .mute])
 
         // Another event during the delay does not replace the missing reading.
@@ -58,6 +58,14 @@ final class EngineModelTests: XCTestCase {
         delayed.wait(1)
         delayed.send(.retry)
         XCTAssertEqual(delayed.actions, [.open])
+
+        // The peak of a slightly late reading can be older than the reading.
+        var late = Run(.make())
+        late.pass(0.9, signal: true)
+        late.wait(0.3)
+        late.pass(0.1, signal: true)
+        late.pass(0.1)
+        XCTAssertEqual(late.actions, [.open])
     }
 
     func testPlaybackThatStopsClosesTheConfirmingSession() {
@@ -185,7 +193,7 @@ final class EngineModelTests: XCTestCase {
             pauses.pass(4)
             XCTAssertEqual(pauses.status, .checking(.waitingForPlayback))
             pauses.send(.conditions(.make()))
-            pauses.pass(1.2, signal: true)
+            pauses.pass(1.4, signal: true)
             XCTAssertEqual(pauses.status, .equalizing)
         }
         var changes = Run.equalizing()
@@ -300,6 +308,46 @@ final class EngineModelTests: XCTestCase {
                 XCTAssertEqual(run.status, .equalizing)
             }
         }
+    }
+
+    /// The microphone can start after the engine already tried again.
+    func testLateCallsExplainEarlierFailures() {
+        var run = Run.equalizing()
+        for _ in 0..<4 {
+            run.pass(0.1, signal: true, fault: true)
+            run.send(.conditions(.make(rate: 24_000)))
+            run.pass(2, signal: true)
+            run.send(.conditions(.make(rate: 24_000, microphone: true)))
+            run.pass(1)
+            XCTAssertEqual(run.status, .steppedAside)
+            run.send(.conditions(.make()))
+            run.pass(7, signal: true)
+            XCTAssertEqual(run.status, .equalizing)
+        }
+    }
+
+    func testSessionsThatMakeTheConditionsUnreadableAreFailures() {
+        var run = Run.equalizing()
+        for _ in 0..<3 {
+            XCTAssertEqual(run.status, .equalizing)
+            run.send(.failedConditions)
+            run.pass(1.1, signal: true)
+            run.send(.conditions(.make()))
+            run.pass(2, signal: true)
+        }
+        XCTAssertEqual(run.status, .unchanged(.keepsFailing(retries: true)))
+    }
+
+    func testNothingMutesWhileTheConditionsAreUnknown() {
+        var run = Run(.make())
+        run.pass(0.9, signal: true)
+        run.send(.failedConditions)
+        run.pass(0.6, signal: true)
+        run.send(.conditions(.make()))
+        run.pass(0.9, signal: true)
+        XCTAssertEqual(run.actions, [.open])
+        run.pass(0.4, signal: true)
+        XCTAssertEqual(run.actions, [.open, .mute])
     }
 
     /// A session that changes its own device must not reopen forever during a call.
