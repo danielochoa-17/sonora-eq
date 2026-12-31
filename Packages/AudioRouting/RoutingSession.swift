@@ -166,7 +166,10 @@ public final class RoutingSession {
             // This session could still be heard, so it stops before the original returns. If it
             // does not stop, the original stays muted, because both would play at once.
             let failures = keeper.release()
-            releaseFailures += failures.isEmpty ? muter?.release() ?? [] : failures
+            releaseFailures += failures
+            if !failures.contains(where: { $0.step == TapReader.deviceStep }) {
+                releaseFailures += muter?.release() ?? []
+            }
         }
         // The first callback reads the memory of the second one. If any of them could still run,
         // neither is freed.
