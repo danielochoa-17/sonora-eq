@@ -157,7 +157,8 @@ static uint32_t framesIn(double seconds, double sampleRate) {
 static bool isStereo(RAChannel left, RAChannel right, uint32_t bufferCount) {
     return left.buffer < bufferCount && right.buffer < bufferCount
         && left.channel < left.channelCount && right.channel < right.channelCount
-        && (left.buffer != right.buffer || left.channel != right.channel);
+        && (left.buffer != right.buffer
+            || (left.channel != right.channel && left.channelCount == right.channelCount));
 }
 
 RAProcessor *RAProcessorCreate(double sampleRate, RARoute route, const RAProgram *program) {
@@ -376,8 +377,10 @@ static void loseMuter(RAProcessor *processor) {
     atomic_store_explicit(&processor->muterLost, true, memory_order_release);
 }
 
-static float cleanSample(float sample, uint64_t *rejected) {
+/// Only a plausible sample raises the peak, so an invalid one cannot pass for captured signal.
+static float cleanSample(float sample, float *peak, uint64_t *rejected) {
     if (fabsf(sample) <= kHighestInput) {
+        *peak = fmaxf(*peak, fabsf(sample));
         return sample;
     }
     *rejected += 1;
@@ -547,8 +550,7 @@ static void render(RAProcessor *processor, uint64_t start, const ChannelView inp
         double mixed[kChannels];
         for (uint32_t channel = 0; channel < kChannels; channel++) {
             const float sample = cleanSample(
-                input[channel].samples[frame * input[channel].stride], &rejected);
-            inputPeak = fmaxf(inputPeak, fabsf(sample));
+                input[channel].samples[frame * input[channel].stride], &inputPeak, &rejected);
             double result = runFilters(active, channel, sample) * active->program.preamp;
             if (phase != PhaseStable) {
                 const double upcoming = runFilters(next, channel, sample) * next->program.preamp;
