@@ -101,7 +101,8 @@ public final class AudioEngine: @unchecked Sendable {
     public func stop() {
         // Set first, so that a session that is opening now is cancelled.
         stopRequest.withLock { $0 = true }
-        perform { $0.stop() }
+        // Without a running engine there is nothing to stop, and a later start must work.
+        perform(otherwise: { [stopRequest] in stopRequest.withLock { $0 = false } }) { $0.stop() }
     }
 
     private func setMode(_ mode: EqualizerSettings.Mode) {

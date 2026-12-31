@@ -51,6 +51,13 @@ final class EngineModelTests: XCTestCase {
         XCTAssertEqual(run.actions, [.open])
         run.pass(1.1, signal: true)
         XCTAssertEqual(run.actions, [.open, .mute])
+
+        // Another event during the delay does not replace the missing reading.
+        var delayed = Run(.make())
+        delayed.pass(0.3, signal: true)
+        delayed.wait(1)
+        delayed.send(.retry)
+        XCTAssertEqual(delayed.actions, [.open])
     }
 
     func testPlaybackThatStopsClosesTheConfirmingSession() {
@@ -259,33 +266,74 @@ final class EngineModelTests: XCTestCase {
         XCTAssertEqual(run.status, .unchanged(.keepsFailing(retries: true)))
     }
 
-    /// Wireless headphones change their rate when a call starts.
-    func testCallsAreNotFailures() {
-        var run = Run.equalizing()
-        for _ in 0..<5 {
-            run.send(.conditions(.make(rate: 24_000, microphone: true)))
-            run.pass(1)
-            XCTAssertEqual(run.status, .steppedAside)
-            run.send(.conditions(.make()))
-            run.pass(2, signal: true)
-            XCTAssertEqual(run.status, .equalizing)
+    /// The action that a change cancels and the change itself are one failure.
+    func testOneChangeIsOneFailure() {
+        var run = Run(.make())
+        run.results[.mute] = .deviceChanged
+        for rate in [44_100.0, 48_000] {
+            run.actions = []
+            for _ in 0..<30 where !run.actions.contains(.mute) { run.pass(0.1, signal: true) }
+            XCTAssertEqual(run.actions.last, .release)
+            run.send(.conditions(.make(rate: rate)))
         }
+        run.results = [:]
+        run.pass(2, signal: true)
+        XCTAssertEqual(run.status, .equalizing)
+    }
+
+    /// Wireless headphones change their rate around a call, often before or after the microphone.
+    func testCallsAreNotFailures() {
+        for keeps in [false, true] {
+            var run = Run.equalizing(keepsDuringCalls: keeps)
+            for _ in 0..<5 {
+                run.send(.conditions(.make(rate: 24_000)))
+                run.pass(0.1, signal: true)
+                run.send(.conditions(.make(rate: 24_000, microphone: true)))
+                run.pass(2, signal: true)
+                XCTAssertEqual(run.status, keeps ? .equalizing : .steppedAside)
+                run.send(.conditions(.make(rate: 24_000)))
+                run.pass(2, signal: true)
+                XCTAssertEqual(run.status, .equalizing)
+                run.send(.conditions(.make()))
+                // Long enough that the next call must explain its own change.
+                run.pass(6, signal: true)
+                XCTAssertEqual(run.status, .equalizing)
+            }
+        }
+    }
+
+    /// A session that changes its own device must not reopen forever during a call.
+    func testRepeatedChangesDuringACallAreFailures() {
+        var run = Run.equalizing(keepsDuringCalls: true)
+        run.send(.conditions(.make(microphone: true)))
+        run.pass(6, signal: true)
+        for rate in [24_000.0, 48_000, 24_000] {
+            XCTAssertEqual(run.status, .equalizing)
+            run.send(.conditions(.make(rate: rate, microphone: true)))
+            run.pass(2, signal: true)
+        }
+        XCTAssertEqual(run.status, .unchanged(.keepsFailing(retries: true)))
     }
 
     func testUnreadableConditionsEndTheSessionOnlyIfTheyPersist() {
         var run = Run.equalizing()
         run.send(.failedConditions)
+        run.pass(0.8, signal: true)
+        run.send(.conditions(.make()))
         run.pass(5, signal: true)
+        XCTAssertEqual(run.actions, [])
+        // Another failure does not restart the limit, and only a good reading allows a new session.
         run.send(.failedConditions)
-        run.pass(0.3, signal: true)
+        run.pass(0.8, signal: true)
         run.send(.failedConditions)
         XCTAssertEqual(run.actions, [])
-        for _ in 0..<20 {
-            run.pass(0.3, signal: true)
-            run.send(.failedConditions)
-        }
+        run.pass(0.3, signal: true)
+        XCTAssertEqual(run.actions, [.release])
+        run.send(.failedConditions)
+        run.pass(60, signal: true)
         XCTAssertEqual(run.actions, [.release])
         XCTAssertEqual(run.status, .checking(.settling))
+        run.send(.conditions(.make()))
         run.pass(2, signal: true)
         XCTAssertEqual(run.status, .equalizing)
     }
@@ -380,7 +428,9 @@ final class EngineModelTests: XCTestCase {
                     run.send(.conditions(.make(playing: false)))
                     output = "A"
                 case 3:
+                    run.send(.conditions(.make()))
                     run.send(.conditions(.make(rate: 44_100)))
+                    XCTAssertFalse(run.isOpen)
                     output = "A"
                 case 4:
                     run.send(.wake)
@@ -392,6 +442,7 @@ final class EngineModelTests: XCTestCase {
                 case 7:
                     run.results = [
                         [:], [.open: .failed], [.mute: .failed], [.mute: .cancelled],
+                        [.open: .deviceChanged], [.mute: .deviceChanged],
                     ].randomElement(using: &random) ?? [:]
                 default:
                     run.send(.conditions(.make()))

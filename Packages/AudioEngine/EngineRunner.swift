@@ -22,7 +22,7 @@ struct EngineEnvironment {
     var snapshot: () throws -> AudioSnapshot
     /// Whether another thread asked the engine to stop.
     var isStopRequested: () -> Bool
-    /// Tells the watchdog that an action ended. Several slow ones can follow each other.
+    /// Tells the watchdog that a call that can be slow ended. Several can follow each other.
     var recordProgress: () -> Void
     var open: (
         _ output: AudioDevice,
@@ -43,6 +43,9 @@ final class EngineRunner {
     private let report: (EngineReport) -> Void
     private var model: EngineModel
     private var conditions: AudioSnapshot
+    /// What the observer read last. It reports only what changed since then, so it can miss a
+    /// change that only this runner saw and that ended soon.
+    private var observed: AudioSnapshot
     private var keepsDuringCalls: Bool
     private(set) var settings: EqualizerSettings
     private var session: (any EngineSession)?
@@ -67,6 +70,7 @@ final class EngineRunner {
         self.settings = settings
         self.keepsDuringCalls = keepsDuringCalls
         self.conditions = conditions
+        observed = conditions
         self.environment = environment
         self.report = report
         model = EngineModel(conditions: conditions, keepsDuringCalls: keepsDuringCalls)
@@ -80,6 +84,8 @@ final class EngineRunner {
         refreshConditions()
         guard ending == nil else { return }
         guard let session, let reading = session.read() else { return handle(.time) }
+        // An earlier check does not cover the first sound.
+        if reading.muting != nil, !isPlaying { lastLayoutCheck = nil }
         let hasFault = reading.hasFault || !hasApprovedLayout(session)
         if reading.muting != nil, !isPlaying, !hasFault { isPlaying = session.playWhenMuted() }
         handle(.reading(EngineModel.Reading(
@@ -90,14 +96,22 @@ final class EngineRunner {
         )))
     }
 
+    /// The observer read other conditions.
     func update(_ snapshot: AudioSnapshot) {
+        observed = snapshot
+        apply(snapshot)
+    }
+
+    private func apply(_ snapshot: AudioSnapshot) {
         conditions = snapshot
         handle(.conditions(snapshot))
     }
 
-    /// The observer could not read the conditions, and tries again.
+    /// The conditions could not be read. This runner reads them until it works, because the
+    /// observer does not report a reading without changes.
     func reportFailedReading(_ error: any Error) {
         lastProblem = "\(error)"
+        if refreshTime == nil { scheduleRefresh() }
         handle(.failedConditions)
     }
 
@@ -135,15 +149,18 @@ final class EngineRunner {
         publish()
     }
 
-    /// The observer reports only what changed since its own last reading. It can miss a change that
-    /// this runner saw while a session opened, and that ended before the observer read it.
     private func refreshConditions() {
-        guard let time = refreshTime, environment.now() >= time else { return }
+        guard let time = refreshTime else {
+            if conditions != observed { scheduleRefresh() }
+            return
+        }
+        guard environment.now() >= time else { return }
         refreshTime = nil
         do {
-            update(try environment.snapshot())
+            let snapshot = try environment.snapshot()
+            environment.recordProgress()
+            apply(snapshot)
         } catch {
-            scheduleRefresh()
             reportFailedReading(error)
         }
     }
@@ -167,7 +184,7 @@ final class EngineRunner {
                 scheduleRefresh()
                 // Do not wait for the notification of the change that was just seen.
                 _ = model.handle(
-                    .result(wasInterrupted(since: earlier) ? .cancelled : .failed),
+                    .result(wasInterrupted(since: earlier) ? .cancelled : .deviceChanged),
                     at: environment.now()
                 )
                 next = .conditions(conditions)
@@ -238,7 +255,7 @@ final class EngineRunner {
         let now = try environment.snapshot()
         let isSameOutput = now.output == conditions.output
         conditions = now
-        return isSameOutput && !environment.isStopRequested()
+        return isSameOutput && now.isOtherOutputRunning && !environment.isStopRequested()
             && (keepsDuringCalls || !now.isMicrophoneInUse)
     }
 
@@ -246,6 +263,7 @@ final class EngineRunner {
     /// device itself, and repeating that forever would not help.
     private func wasInterrupted(since earlier: AudioSnapshot) -> Bool {
         environment.isStopRequested() || (!keepsDuringCalls && conditions.isMicrophoneInUse)
+            || !conditions.isOtherOutputRunning
             || conditions.output?.device.uid != earlier.output?.device.uid
     }
 
@@ -253,6 +271,7 @@ final class EngineRunner {
         let now = environment.now()
         if let last = lastLayoutCheck, now - last < Self.layoutCheckSeconds { return true }
         lastLayoutCheck = now
+        defer { environment.recordProgress() }
         do {
             guard try !session.hasApprovedLayout() else { return true }
             lastProblem = "The streams of the output changed"

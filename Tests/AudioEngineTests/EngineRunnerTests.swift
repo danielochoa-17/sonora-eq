@@ -133,6 +133,33 @@ final class EngineRunnerTests: XCTestCase {
         XCTAssertEqual(mac.reports.last?.status, .equalizing)
     }
 
+    /// The refresh after a wake sees the microphone, but the observer never does.
+    func testRecoversFromAMicrophoneThatOnlyTheRefreshSaw() throws {
+        let mac = FakeMac(.make())
+        let runner = try mac.makeRunner()
+        mac.pass(1.5, runner)
+        runner.wake()
+        mac.conditions = .make(microphone: true)
+        mac.pass(1, runner)
+        XCTAssertEqual(mac.reports.last?.status, .steppedAside)
+        mac.conditions = .make()
+        mac.pass(2.5, runner)
+        XCTAssertEqual(mac.reports.last?.status, .equalizing)
+    }
+
+    func testPlaybackThatStopsWhileMutingIsNotAFailure() throws {
+        let mac = FakeMac(.make())
+        let runner = try mac.makeRunner()
+        mac.stopsPlayingBeforeMuting = true
+        for _ in 0..<4 {
+            mac.conditions = .make()
+            mac.pass(4, runner)
+            XCTAssertEqual(mac.reports.last?.status, .checking(.waitingForPlayback))
+        }
+        XCTAssertEqual(mac.log.filter { $0 == "cancel" }.count, 4)
+        XCTAssertFalse(mac.log.contains("mute"))
+    }
+
     func testDeviceThatChangesItselfWhileOpeningIsAFailure() throws {
         let mac = FakeMac(.make())
         mac.changesWhileOpening = true
@@ -145,7 +172,12 @@ final class EngineRunnerTests: XCTestCase {
     func testChecksTheStreamsBeforePlaying() throws {
         let mac = FakeMac(.make())
         let runner = try mac.makeRunner()
-        while mac.log.last != "mute" { mac.pass(0.1, runner) }
+        for _ in 0..<30 where mac.log.last != "mute" { mac.pass(0.1, runner) }
+        XCTAssertEqual(mac.log.last, "mute")
+        // The first check passes, but the second tap does not run yet.
+        mac.isMuterRunning = false
+        mac.pass(0.1, runner)
+        mac.isMuterRunning = true
         mac.keepsLayout = false
         mac.pass(0.1, runner)
         XCTAssertEqual(mac.log.suffix(2), ["mute", "release"])
@@ -165,13 +197,36 @@ final class EngineRunnerTests: XCTestCase {
         XCTAssertEqual(mac.reports.last?.status, .equalizing)
     }
 
+    func testFailedReadingsEndTheSessionAndAreRepeated() throws {
+        let mac = FakeMac(.make())
+        let runner = try mac.makeRunner()
+        mac.pass(1.5, runner)
+        mac.failsToRead = true
+        runner.reportFailedReading(CoreAudioError(operation: "Reading", status: -1))
+        mac.pass(1.2, runner)
+        XCTAssertEqual(mac.log.last, "release")
+        mac.failsToRead = false
+        mac.pass(2.5, runner)
+        XCTAssertEqual(mac.reports.last?.status, .equalizing)
+    }
+
     func testEachActionFeedsTheWatchdog() throws {
         let mac = FakeMac(.make())
         let runner = try mac.makeRunner()
         mac.pass(1.5, runner)
-        XCTAssertEqual(mac.progress, 2)
+        var earlier = mac.progress
         runner.wake()
-        XCTAssertEqual(mac.progress, 3)
+        XCTAssertEqual(mac.progress, earlier + 1)
+
+        // A slow check can come just before a slow release.
+        mac.pass(2, runner)
+        mac.keepsLayout = false
+        for _ in 0..<20 where mac.log.last != "release" {
+            earlier = mac.progress
+            mac.pass(0.1, runner)
+        }
+        XCTAssertEqual(mac.log.last, "release")
+        XCTAssertEqual(mac.progress, earlier + 2)
     }
 
     func testRepeatedFailuresToOpenAreReported() throws {
@@ -210,6 +265,8 @@ private final class FakeMac: EngineSession {
     /// The aggregate device changes while it opens, which the conditions do not show.
     var changesWhileOpening = false
     var failsToRead = false
+    var isMuterRunning = true
+    var stopsPlayingBeforeMuting = false
     private(set) var progress = 0
     private(set) var log: [String] = []
     private(set) var reports: [EngineReport] = []
@@ -273,12 +330,14 @@ private final class FakeMac: EngineSession {
     }
 
     func mute(isCurrent: () throws -> Bool) throws {
+        if stopsPlayingBeforeMuting { conditions = .make(playing: false) }
         try cancelIfChanged(isCurrent)
         log.append("mute")
         isMuted = true
     }
 
     func playWhenMuted() -> Bool {
+        guard isMuterRunning else { return false }
         log.append("play")
         return true
     }

@@ -17,9 +17,11 @@ struct EngineModel {
         static let reopening = 30.0
         /// Longest time between two readings that count as the same sound.
         static let readingGap = 0.5
-        /// Failed readings of the conditions for this long end a session, because a microphone
-        /// could have started. Shorter failures are normal while a device changes.
+        /// Unknown conditions for this long end a session, because a microphone could have
+        /// started. Shorter times are normal while a device changes.
         static let unreliable = 1.0
+        /// Wireless headphones change their rate up to this long after a call starts or ends.
+        static let callChange = 5.0
         /// Groups the events of one change.
         static let settling = 0.5
         /// No callback in this time means that the device stalled.
@@ -36,7 +38,7 @@ struct EngineModel {
     enum Event: Equatable {
         case conditions(AudioSnapshot)
         case wake
-        /// The conditions could not be read. Another reading follows soon.
+        /// The conditions could not be read. They are unknown until the next `conditions`.
         case failedConditions
         case reading(Reading)
         case time
@@ -50,8 +52,11 @@ struct EngineModel {
     enum ActionResult: Equatable {
         case succeeded
         case failed
-        /// The conditions changed during the action. The new ones follow as an event.
+        /// Something outside changed during the action. The new conditions follow as an event.
         case cancelled
+        /// The device changed during the action, perhaps because of the action. The new conditions
+        /// follow as an event.
+        case deviceChanged
         case unsupported(UnsupportedOutput)
         case releaseFailed
     }
@@ -92,6 +97,8 @@ struct EngineModel {
     private struct Confirming {
         let start: Double
         var signalStart: Double?
+        /// Whether the latest reading completed the time that a signal must last.
+        var isConfirmed = false
         var lastReading: Double
         var progress: Progress
     }
@@ -125,8 +132,13 @@ struct EngineModel {
     /// The output that a session could not use. The conditions alone did not show it.
     private var refused: (output: AudioSnapshot.Output, reason: UnsupportedOutput)?
     private var settledAt: Double?
-    /// The first and the latest of several failed readings of the conditions in a row.
-    private var failedConditions: (first: Double, latest: Double)?
+    /// Since when the conditions are unknown, or nil if they are known.
+    private var unknownSince: Double?
+    /// Whether the device of a new session changed. It is a failure unless a call explains it,
+    /// which is known only after the events settle.
+    private var hasUnexplainedChange = false
+    /// When another application last started or stopped using a microphone.
+    private var lastCallChange: Double?
     private var isStopping = false
     private var hasEnded = false
     private var pending: Action?
@@ -166,16 +178,19 @@ struct EngineModel {
     private mutating func update(_ new: AudioSnapshot, at now: Double) {
         let events = new.events(since: conditions)
         conditions = new
+        unknownSince = nil
+        if events.contains(.microphoneStarted) || events.contains(.microphoneStopped) {
+            // The rate often changes just before the recording starts.
+            hasUnexplainedChange = false
+            lastCallChange = now
+        }
         if events.contains(.outputChanged) {
             // Normal use, and a new device deserves its own attempts.
             allowAttempts()
             interrupt(at: now)
         } else if events.contains(.formatChanged) {
             refused = nil
-            // A call changes the rate of wireless headphones, which is not a failure.
-            if keepsDuringCalls || !events.contains(.microphoneStarted) {
-                countFailureOfNewSession(at: now)
-            }
+            if isNewSession(at: now) { noteDeviceChange(at: now) }
             interrupt(at: now)
         } else if events.contains(.microphoneStarted) || events.contains(.microphoneStopped) {
             // These usually come with changes of rate or output.
@@ -184,15 +199,7 @@ struct EngineModel {
     }
 
     private mutating func conditionsFailed(at now: Double) {
-        let isSameProblem = failedConditions.map { now - $0.latest < Limit.unreliable } ?? false
-        let first = isSameProblem ? failedConditions?.first ?? now : now
-        failedConditions = (first, now)
-        if case .closed = session {
-            // Nothing opens without knowing the conditions.
-            settledAt = now + Limit.settling
-        } else if now - first >= Limit.unreliable {
-            interrupt(at: now)
-        }
+        unknownSince = unknownSince ?? now
     }
 
     private mutating func update(_ reading: Reading, at now: Double) {
@@ -205,6 +212,7 @@ struct EngineModel {
             if now - state.lastReading > Limit.readingGap { state.signalStart = nil }
             state.lastReading = now
             state.signalStart = reading.hasSignal ? state.signalStart ?? now : nil
+            state.isConfirmed = state.signalStart.map { now - $0 >= Limit.signal } ?? false
             session = .confirming(state)
             if reading.hasFault || now - state.progress.time >= Limit.stall {
                 countFailure(at: now)
@@ -217,7 +225,7 @@ struct EngineModel {
             session = .equalizing(state)
             let lastProgress = min(state.capture.time, state.muting.time)
             if reading.hasFault || now - lastProgress >= Limit.stall {
-                countFailureOfNewSession(at: now)
+                if isNewSession(at: now) { countFailure(at: now) }
                 interrupt(at: now)
             } else if now - state.lastSignal >= Limit.silence {
                 // A player that stops its output shows that the owner paused.
@@ -259,6 +267,8 @@ struct EngineModel {
             countFailure(at: now)
         case .cancelled:
             break
+        case .deviceChanged:
+            noteDeviceChange(at: now)
         case .unsupported(let reason):
             refused = conditions.output.map { ($0, reason) }
         }
@@ -270,14 +280,22 @@ struct EngineModel {
     private mutating func allowAttempts() {
         attempts = .allowed(failures: 0)
         refused = nil
+        hasUnexplainedChange = false
     }
 
-    private mutating func countFailureOfNewSession(at now: Double) {
+    private mutating func noteDeviceChange(at now: Double) {
+        // Limited in time, because a session that changes its own device would otherwise reopen
+        // forever during a call.
+        if let lastCallChange, now - lastCallChange < Limit.callChange { return }
+        hasUnexplainedChange = true
+    }
+
+    /// Whether a session is open and has not played long enough to show that it works.
+    private func isNewSession(at now: Double) -> Bool {
         switch session {
-        case .closed: return
-        case .confirming: countFailure(at: now)
-        case .equalizing(let state) where now - state.start < Limit.stable: countFailure(at: now)
-        case .equalizing: return
+        case .closed: false
+        case .confirming: true
+        case .equalizing(let state): now - state.start < Limit.stable
         }
     }
 
@@ -312,6 +330,22 @@ struct EngineModel {
             return nil
         }
         settledAt = nil
+        if let unknownSince {
+            guard case .closed = session else {
+                return now - unknownSince >= Limit.unreliable ? .release : keepGoing(at: now)
+            }
+            status = .checking(.settling)
+            return nil
+        }
+        if hasUnexplainedChange {
+            hasUnexplainedChange = false
+            countFailure(at: now)
+        }
+        return keepGoing(at: now)
+    }
+
+    /// Decides from the last known conditions.
+    private mutating func keepGoing(at now: Double) -> Action? {
         if let reason = blocked(at: now) {
             guard case .closed = session else { return .release }
             status = reason
@@ -335,9 +369,9 @@ struct EngineModel {
 
     private mutating func nextAction(confirming state: Confirming, at now: Double) -> Action? {
         guard conditions.isOtherOutputRunning else { return .release }
-        if let start = state.signalStart {
+        if state.signalStart != nil {
             status = .checking(.confirmingCapture)
-            return now - start >= Limit.signal ? .mute : nil
+            return state.isConfirmed ? .mute : nil
         }
         guard now - state.start < Limit.reopening else { return .release }
         if now - state.start >= Limit.hint { status = .checking(.silent) }
