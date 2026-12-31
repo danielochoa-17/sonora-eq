@@ -7,7 +7,7 @@
 
 CF_ASSUME_NONNULL_BEGIN
 
-#define RA_MAXIMUM_FILTERS 32
+#define RA_MAXIMUM_BANDS 32
 
 /// One audio channel inside an AudioBufferList.
 typedef struct {
@@ -27,19 +27,23 @@ typedef struct {
     RAChannel outputRight;
 } RARoute;
 
-/// A second-order filter normalized so that a0 is 1.
+/// One peaking filter.
 typedef struct {
-    double b0, b1, b2, a1, a2;
-    /// Center in hertz. It only finds the filters of two programs that belong to the same band.
+    /// Center in hertz. It must be at least 0.0001 radians per sample from 0 and from half the
+    /// sample rate.
     double frequency;
-} RAFilter;
+    /// In decibels, from -24 to 24.
+    double gain;
+    /// From 0.01 to 100.
+    double q;
+} RABand;
 
-/// Filters in series, mostly sorted by frequency, and the level that leaves room for them.
+/// Filters in series and the level that leaves room for them.
 typedef struct {
     /// Linear gain, above 0 and at most 1.
     double preamp;
-    uint32_t filterCount;
-    RAFilter filters[RA_MAXIMUM_FILTERS];
+    uint32_t bandCount;
+    RABand bands[RA_MAXIMUM_BANDS];
 } RAProgram;
 
 typedef struct {
@@ -90,15 +94,13 @@ void RAProcessorDestroy(RAProcessor *processor);
 
 /// Changes to another program without a click or a jump in level. It never waits.
 ///
-/// The change starts when the new filters have settled: 0.1 s for most programs, and
-/// several seconds for very narrow filters at low frequencies. A change that needs more than 10 s
-/// is dropped if a newer one arrives.
+/// The gain of each band and the level move in even steps of decibels, over 0.3 s, or up to 2 s with
+/// narrow, low bands. A band with the same frequency continues, and its Q moves as well. Any other
+/// one appears from 0 dB or leaves to it. In the changes measured, every tone stayed between its old
+/// and its new level, or within about 1 dB of them. Presets that would need more than 2 s can pass
+/// that. The limiter contains any excess.
 ///
-/// Each band then moves from its old filter to its new one, in 20 ms, or 300 ms if the levels
-/// differ, or up to 2 s if narrow, low bands must follow the change. Halfway, a tone can be a few
-/// decibels quieter than at both ends. With narrow bands it can also be a little louder, and the
-/// limiter contains it.
-///
+/// A change that has started is finished before the next one.
 /// A program that has not started is replaced, so the last request wins. Returns the number that
 /// `activeProgram` will reach, or 0 if the program is invalid.
 uint64_t RAProcessorSetProgram(RAProcessor *processor, const RAProgram *program);

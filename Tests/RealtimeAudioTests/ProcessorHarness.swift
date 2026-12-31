@@ -149,45 +149,51 @@ final class ProcessorHarness {
     }
 }
 
+/// What `SonoraDSP` designs for these bands. Preamp and gains are in dB.
+func equalizerProgram(
+    _ bands: [(frequency: Double, gain: Double, q: Double)],
+    preamp: Double = 0,
+    sampleRate: Double
+) throws -> EqualizerProgram {
+    try EqualizerProgram(
+        preset: EqualizerPreset(
+            name: "Test", preamp: preamp,
+            bands: bands.map {
+                try EqualizerBand(frequency: $0.frequency, gain: $0.gain, q: $0.q)
+            }
+        ),
+        sampleRate: sampleRate
+    )
+}
+
 extension RAProgram {
-    /// The program that `SonoraDSP` designs for these bands. Preamp and gains are in dB.
+    /// The program for these bands. Preamp and gains are in dB.
     init(
         _ bands: [(frequency: Double, gain: Double, q: Double)],
         preamp: Double = 0,
         sampleRate: Double = 48_000
     ) throws {
-        let design = try EqualizerProgram(
-            preset: EqualizerPreset(
-                name: "Test", preamp: preamp,
-                bands: bands.map {
-                    try EqualizerBand(frequency: $0.frequency, gain: $0.gain, q: $0.q)
-                }
-            ),
-            sampleRate: sampleRate
-        )
+        let design = try equalizerProgram(bands, preamp: preamp, sampleRate: sampleRate)
         self.init()
         self.preamp = try Decibels.toAmplitude(design.preamp)
-        filterCount = UInt32(design.filters.count)
-        withUnsafeMutableBytes(of: &filters) { bytes in
-            let slots = bytes.bindMemory(to: RAFilter.self)
-            for (index, filter) in design.filters.enumerated() {
-                slots[index] = RAFilter(
-                    b0: filter.b0, b1: filter.b1, b2: filter.b2, a1: filter.a1, a2: filter.a2,
-                    frequency: design.appliedBands[index].frequency
-                )
+        bandCount = UInt32(design.appliedBands.count)
+        withUnsafeMutableBytes(of: &self.bands) { bytes in
+            let slots = bytes.bindMemory(to: RABand.self)
+            for (index, band) in design.appliedBands.enumerated() {
+                slots[index] = RABand(frequency: band.frequency, gain: band.gain, q: band.q)
             }
         }
     }
 
-    /// The filters of both programs, in that order, at full level.
+    /// The bands of both programs, in that order, at full level.
     func followed(by other: RAProgram) -> RAProgram {
         var result = self
         result.preamp = 1
-        result.filterCount += other.filterCount
-        withUnsafeBytes(of: other.filters) { source in
-            withUnsafeMutableBytes(of: &result.filters) { target in
-                let start = Int(filterCount) * MemoryLayout<RAFilter>.stride
-                let size = Int(other.filterCount) * MemoryLayout<RAFilter>.stride
+        result.bandCount += other.bandCount
+        withUnsafeBytes(of: other.bands) { source in
+            withUnsafeMutableBytes(of: &result.bands) { target in
+                let start = Int(bandCount) * MemoryLayout<RABand>.stride
+                let size = Int(other.bandCount) * MemoryLayout<RABand>.stride
                 UnsafeMutableRawBufferPointer(rebasing: target[start..<start + size])
                     .copyMemory(from: UnsafeRawBufferPointer(rebasing: source[..<size]))
             }
