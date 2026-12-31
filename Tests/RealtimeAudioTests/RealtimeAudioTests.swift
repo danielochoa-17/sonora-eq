@@ -287,6 +287,24 @@ final class RealtimeAudioTests: XCTestCase {
         XCTAssertLessThan(late, early * 0.15)
     }
 
+    /// A request without any change must not lengthen the end of a band that left.
+    func testRepeatedProgramDoesNotProlongAnEndedBand() throws {
+        var endings: [Int] = []
+        for repeats in [false, true] {
+            let harness = try ProcessorHarness(RAProgram([(40, 6, 4)]), sampleRate: 192_000)
+            harness.start()
+            harness.play(sine(40, amplitude: 0.5, count: 384_000, sampleRate: 192_000))
+            harness.set(.flat())
+            harness.play(sine(40, amplitude: 0.5, count: 57_600, sampleRate: 192_000))
+            harness.play([Float](repeating: 0, count: 256), bufferSize: 256)
+            if repeats { harness.set(.flat()) }
+            let output = harness.play([Float](repeating: 0, count: 192_000), bufferSize: 256)
+            endings.append(output.lastIndex { abs($0) > 1e-4 } ?? 0)
+        }
+        XCTAssertGreaterThan(endings[0], 0)
+        XCTAssertEqual(endings[0], endings[1])
+    }
+
     /// The band that just left comes back, which must not disturb the one that is playing.
     func testReturningBandLeavesTheOthersAlone() throws {
         // Without boosts the level stays, so a tone beside the center of the other band must too.
@@ -478,7 +496,10 @@ final class RealtimeAudioTests: XCTestCase {
         let constant = [Float](repeating: 0.5, count: 48_000)
         XCTAssertEqual(harness.play(constant).last, 0)
         XCTAssertEqual(harness.set(.flat()), 3)
-        XCTAssertEqual(harness.play(constant).last ?? 0, 0.5, accuracy: 1e-6)
+        let rising = harness.play(constant)
+        XCTAssertEqual(rising.last ?? 0, 0.5, accuracy: 1e-6)
+        let largestStep = zip(rising.dropFirst(), rising).map { abs($0 - $1) }.max()
+        XCTAssertLessThan(largestStep ?? .infinity, 0.05)
     }
 
     func testRejectsInvalidPrograms() throws {

@@ -1,5 +1,6 @@
 #include "RealtimeAudio.h"
 
+#include <float.h>
 #include <mach/mach_time.h>
 #include <math.h>
 #include <stdatomic.h>
@@ -572,8 +573,11 @@ static void takeProgram(RAProcessor *processor) {
 
     const uint32_t frames
         = framesIn(changeSeconds(merged, processor->sampleRate), processor->sampleRate);
+    // Below the smallest normal number, rounding would undo every step.
+    processor->level = fmax(processor->level, DBL_MIN);
+    const double nextLevel = fmax(processor->nextLevel, DBL_MIN);
     // The quotient of two valid levels can overflow, but not the difference of their logarithms.
-    processor->levelFactor = exp((log(processor->nextLevel) - log(processor->level)) / frames);
+    processor->levelFactor = exp((log(nextLevel) - log(processor->level)) / frames);
     for (uint32_t index = 0; index < merged->count; index++) {
         Stage *stage = &merged->stages[index];
         stage->rootFactor = pow(10, (stage->nextGain - stage->band.gain) / 40 / frames);
@@ -621,8 +625,12 @@ static bool fadeRemainders(RAProcessor *processor) {
             FilterMemory *memory = &stage->memory[channel];
             memory->first *= processor->removalFade;
             memory->second *= processor->removalFade;
-            isInaudible &= fabs(memory->first) <= kInaudible
-                && fabs(memory->second) <= kInaudible;
+            if (fabs(memory->first) <= kInaudible && fabs(memory->second) <= kInaudible) {
+                // At once, because a new change can delay the removal of the band.
+                *memory = (FilterMemory){0, 0};
+            } else {
+                isInaudible = false;
+            }
         }
     }
     return isInaudible;
