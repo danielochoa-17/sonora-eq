@@ -6,6 +6,9 @@ final class TapReader {
     private static let streamPolls = 40
     private static let streamPollSeconds = 0.05
 
+    /// The step that stops playback.
+    static let deviceStep = "device"
+
     let processor: OpaquePointer
     /// Hertz.
     let sampleRate: Double
@@ -53,13 +56,15 @@ final class TapReader {
                 try hardware.removeOverloadListener(from: device, processor: processor)
             }
             // The snapshot of the caller does not show the streams of the aggregate device.
+            // The caller comes last, because the other readings can be slow.
             func isUnchanged() throws -> Bool {
-                try isCurrent() && hardware.layout(of: device) == layout
+                try hardware.layout(of: device) == layout
                     && hardware.sampleRate(of: device) == sampleRate
+                    && !RAProcessorStopRequested(processor) && isCurrent()
             }
             guard try isUnchanged() else { throw Cancellation() }
             try hardware.start(device, callback: callback)
-            cleanup.add("device") { try hardware.stop(device, callback: callback) }
+            cleanup.add(Self.deviceStep) { try hardware.stop(device, callback: callback) }
             guard try isUnchanged() else { throw Cancellation() }
 
             self.processor = processor

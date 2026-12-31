@@ -22,6 +22,8 @@ final class FakeHardware: SessionHardware {
     private(set) var processors: [OpaquePointer] = []
     /// Called whenever the session waits, in place of real time.
     var onWait: () -> Void = {}
+    var onStart: () -> Void = {}
+    var onRateReading: () -> Void = {}
     private var count: AudioObjectID = 0
 
     private func perform(_ step: String) throws {
@@ -58,7 +60,10 @@ final class FakeHardware: SessionHardware {
         try perform("verify clock \(device)")
     }
 
-    func sampleRate(of device: AudioObjectID) throws -> Double { rate }
+    func sampleRate(of device: AudioObjectID) throws -> Double {
+        onRateReading()
+        return rate
+    }
 
     func addCallback(to device: AudioObjectID, processor: OpaquePointer) throws -> CallbackHandle {
         try perform("add callback \(device)")
@@ -80,6 +85,7 @@ final class FakeHardware: SessionHardware {
 
     func start(_ device: AudioObjectID, callback: CallbackHandle) throws {
         try perform("start \(device)")
+        onStart()
     }
 
     func stop(_ device: AudioObjectID, callback: CallbackHandle) throws {
