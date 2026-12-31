@@ -20,7 +20,7 @@ Steps 1 and 3 worked in an experiment on one Mac, with conditions. See the
 ## Technology
 
 In use: Swift 6, Swift Package Manager, XCTest and GitHub Actions.
-Core Audio is used only by the experiment. Planned: SwiftUI and Accelerate.
+Core Audio is used by `AudioRouting` and the experiment. Planned: SwiftUI and Accelerate.
 
 ## Build and test
 
