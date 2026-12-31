@@ -8,11 +8,12 @@ import SharedModels
 /// interval is therefore known, and their sum limits the combined gain there. Intervals are split
 /// until that limit is close to a gain that was found.
 struct CombinedPeak {
-    /// Largest amount in dB by which the result can exceed the real peak.
-    static let tolerance = 0.05
-    /// Room in dB for what rounding adds to the response of real filters. It is about four times
-    /// the most that 32 bands can add.
-    static let roundingAllowance = 0.001
+    /// Largest amount in dB by which the search can exceed the real peak, before the rounding
+    /// allowance is added.
+    private static let tolerance = 0.05
+    /// Room in dB for what rounding adds to the response of real filters. It is about twice
+    /// the most that 32 bands were found to add.
+    private static let roundingAllowance = 0.001
     /// Distance beyond the outer centers after which every filter is at 0 dB.
     private static let margin = 40.0
 

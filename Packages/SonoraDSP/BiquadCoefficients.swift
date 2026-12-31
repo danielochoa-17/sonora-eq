@@ -12,8 +12,8 @@ public struct BiquadCoefficients: Equatable, Sendable {
 
     /// Shortest accepted distance, in radians per sample, from a center to 0 and to half the sample
     /// rate. Closer centers leave too few digits in the coefficients, and the filter can boost
-    /// where it should cut. At this distance, rounding changes the response by less than
-    /// 0.00001 dB. A 20 Hz band is accepted up to a sample rate of about 1.2 MHz.
+    /// where it should cut. At this distance, the largest change found in the response is
+    /// 0.000013 dB. A 20 Hz band is accepted up to a sample rate of about 1.2 MHz.
     private static let edgeMargin = 1e-4
 
     /// The peaking filter of the W3C Audio EQ Cookbook.

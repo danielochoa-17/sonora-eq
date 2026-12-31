@@ -59,6 +59,13 @@ final class EqualizerProgramTests: XCTestCase {
         assertPreamp(result, makesRoomFor: 10.263365)
     }
 
+    /// The rounded filter of this cut boosts by 0.000000146 dB close to half the sample rate.
+    func testMakesRoomForRounding() throws {
+        assertPreamp(
+            try program([(3999.854, -24, 20)], sampleRate: 8000), makesRoomFor: 0.000000146
+        )
+    }
+
     func testKeepsALowerPresetPreampAndNeverRaisesTheLevel() throws {
         XCTAssertEqual(try program([(1000, 6, 1)], preamp: -9).preamp, -9)
         assertPreamp(try program([(1000, -6, 1)]), makesRoomFor: 0)
