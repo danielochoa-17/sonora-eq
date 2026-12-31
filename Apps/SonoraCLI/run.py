@@ -90,13 +90,15 @@ def supervise(arguments, folder):
             ready = True
             lines = (partial + data).split(b"\n")
             partial = lines.pop()
-            # open -W reports launch success even after a crash or watchdog exit.
+            # Only these words prove a normal stop. open -W succeeds even after a crash, and fails
+            # if the app ends before it starts to wait.
             stopped |= "Stopped — stop requested.".encode() in lines
             # A terminal that stops reading must block neither the app nor this loop.
             unprinted = (unprinted + data)[:PRINT_LIMIT]
         elif launcher.poll() is not None and not any(processes()):
-            if 1 not in writable:
-                return 0 if stopped and launcher.returncode == 0 else 1
+            # Its last words can arrive after the wait above.
+            if 1 not in writable and not select.select([reader], [], [], 0)[0]:
+                return 0 if stopped else 1
 
         ended = False
         if 0 in readable:
