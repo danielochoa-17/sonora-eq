@@ -11,7 +11,11 @@ let package = Package(
     ],
     targets: [
         .target(name: "SharedModels", path: "Packages/SharedModels"),
-        .target(name: "SonoraDSP", path: "Packages/SonoraDSP"),
+        .target(
+            name: "SonoraDSP",
+            dependencies: ["SharedModels"],
+            path: "Packages/SonoraDSP"
+        ),
         .target(
             name: "PresetManager",
             dependencies: ["SharedModels"],
@@ -34,7 +38,7 @@ let package = Package(
             dependencies: ["RealtimeCore", "RoutingSupport"]
         ),
         .testTarget(name: "SharedModelsTests", dependencies: ["SharedModels"]),
-        .testTarget(name: "SonoraDSPTests", dependencies: ["SonoraDSP"]),
+        .testTarget(name: "SonoraDSPTests", dependencies: ["SonoraDSP", "SharedModels"]),
         .testTarget(
             name: "PresetManagerTests",
             dependencies: ["PresetManager", "SharedModels"]

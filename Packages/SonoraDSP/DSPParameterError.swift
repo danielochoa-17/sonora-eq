@@ -5,4 +5,5 @@ public enum DSPParameterError: Error, Equatable, Sendable {
     /// The result cannot be represented as a finite, nonzero `Double`.
     case unrepresentableResult
     case frequencyNotBelowNyquist(frequency: Double, nyquist: Double)
+    case tooManyBands(count: Int, maximum: Int)
 }
