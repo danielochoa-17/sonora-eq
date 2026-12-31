@@ -366,7 +366,8 @@ public struct PlaybackCounters: Equatable, Sendable {
     public private(set) var limitedFrames: UInt64 = 0
     public private(set) var inputDiscontinuities: UInt64 = 0
     public private(set) var outputDiscontinuities: UInt64 = 0
-    /// Highest linear amplitude that was played. At 1, samples could be clipped.
+    /// Highest linear amplitude that was played, without the final fade of a session. The limiter
+    /// keeps it below 1.
     public private(set) var highestOutput: Float = 0
 
     mutating func record(outputPeak: Float) {

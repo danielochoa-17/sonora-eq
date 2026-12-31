@@ -97,6 +97,19 @@ def check_closed_terminal(command):
     raise AssertionError("launcher survived terminal closure")
 
 
+def check_other_checkout(command, root, other):
+    # Killing the launcher of another checkout frees the lock and can leave its app running.
+    executable = other / ".build/sonora/Sonora.app/Contents/MacOS/SonoraCLI"
+    executable.parent.mkdir(parents=True)
+    shutil.copy(root / "SonoraCLI", executable)
+    with subprocess.Popen([executable], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as app:
+        wait_running(executable)
+        second = subprocess.run([command, "--preset", "test"], capture_output=True, timeout=35)
+        assert second.returncode != 0 and b"already running" in second.stderr
+        assert app.poll() is None
+        app.communicate(b"stop\n", timeout=10)
+
+
 def check_pipe(command, case, executable):
     arguments = [command, "--preset", case]
     if case == "hang":
@@ -132,10 +145,13 @@ with tempfile.TemporaryDirectory() as temporary:
     root = Path(temporary).resolve()
     command = prepare(root)
     executable = root / ".build/sonora/Sonora.app/Contents/MacOS/SonoraCLI"
-    cases = ("commands", "eof", "interrupt", "terminal", "slow", "flood", "suspended", "hang")
+    cases = ("commands", "eof", "interrupt", "terminal", "slow", "flood", "suspended", "hang",
+             "other")
     for case in cases:
         if case == "terminal":
             check_closed_terminal(command)
+        elif case == "other":
+            check_other_checkout(command, root, root / "other")
         else:
             check_pipe(command, case, executable)
         assert not running(executable)

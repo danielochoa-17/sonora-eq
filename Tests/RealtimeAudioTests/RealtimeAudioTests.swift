@@ -282,7 +282,6 @@ final class RealtimeAudioTests: XCTestCase {
         XCTAssertEqual(harness.stats.activeProgram, 3)
     }
 
-    /// The remainder of an old band must go on fading while the next change runs.
     /// Three programs do not fit in the memory for two.
     func testProgramWaitsWhileTooManyOldBandsFade() throws {
         func program(from start: Double) throws -> RAProgram {
@@ -314,6 +313,7 @@ final class RealtimeAudioTests: XCTestCase {
         XCTAssertGreaterThan(framesUntilActive(3, in: harness), changeFrames + 4800)
     }
 
+    /// The remainder of an old band must go on fading while the next change runs.
     func testNewProgramDoesNotDelayTheFade() throws {
         let harness = try ProcessorHarness(RAProgram([(40, 6, 20)]))
         harness.start()

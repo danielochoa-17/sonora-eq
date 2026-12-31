@@ -516,7 +516,7 @@ Tests/
 | S1 Bass preset on speakers, wired headphones and AirPods | The owner hears clearly stronger bass without distortion on both headphones, and playback works on the speakers |
 | S2 Flat preset with a 0 dB preamp compared with Sonora stopped | The owner hears no change in level or tone |
 | S3 Equalizer on and off, and preset changes | No click or jump |
-| S4 Strong preset with loud music | The highest output level stays below full scale, so no sample is clipped |
+| S4 Strong preset with loud music | No audible distortion. The counters show how often the limiter worked, which by design keeps every sample below full scale |
 | S5 Switching between all three outputs, and unplugging | The equalizer returns within the limit, without a restart |
 | S6 Rate change | The equalizer returns without a restart |
 | S7 Start with nothing playing, play, pause for a minute and resume | Nothing is muted while waiting. The equalizer starts after playback does. After the pause, music is audible at once and then equalized |

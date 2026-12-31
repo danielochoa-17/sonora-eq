@@ -42,10 +42,11 @@ At the prompt, spaces in paths need no quotes.
 | `retry` | Request another attempt after failures. |
 | `stop` | Release audio, print the summary and exit. |
 
-The highest output is the largest sample that was played, where 1 is full scale. Below 1, no
-sample was clipped. Limited frames count stereo frames where the limiter reduced gain. Input and
-output discontinuities count breaks in the playback callback's sample timelines. Totals span
-session changes. Terminal output can include device and preset names. Sonora saves no log
+The highest output is the largest sample that was played, where 1 is full scale. It leaves out the
+final fade of a session. The limiter never lets it pass 0.99, so it shows how loud the audio was
+and does not prove that it sounded clean. Limited frames count stereo frames where the limiter
+reduced gain. Input and output discontinuities count breaks in the playback callback's sample
+timelines. Totals span session changes. Terminal output can include device and preset names. Sonora saves no log
 and never stores or sends audio.
 
 ## Stop and recovery
