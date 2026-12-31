@@ -9,12 +9,14 @@ Sources live in `Packages/<Module>` and tests in `Tests/<Module>Tests`.
 | --- | --- | --- |
 | `SharedModels` | Validated equalizer band and preset values | none |
 | `SonoraDSP` | Parameter math, filter coefficients and headroom for a preset | `SharedModels` |
+| `RealtimeAudio` | C audio callback: filters, preset changes, fades and limiter. It opens no device | none |
 | `PresetManager` | Versioned JSON encoding and decoding of presets | `SharedModels` |
 
 ```mermaid
 graph TD
     PresetManager --> SharedModels
     SonoraDSP --> SharedModels
+    RealtimeAudio
 ```
 
 ## Dependency direction
@@ -29,7 +31,6 @@ These do not exist yet. Each one is created when its first real code is written.
 
 | Module | Intended responsibility |
 | --- | --- |
-| `RealtimeAudio` | C audio callback: filters, crossfade and limiter |
 | `AudioRouting` | Output devices, process taps and audio sessions |
 | `AudioEngine` | States, recovery, and the link between routing and DSP |
 | `AudioMonitoring` | Levels and engine health |
@@ -56,7 +57,7 @@ Open questions:
 
 ## Known limitations
 
-- There is no application target. The only audio code is an experiment.
+- There is no application target. `RealtimeAudio` opens no device. Only the experiment plays audio.
 - `PresetManager` converts data only. It does not read or write files.
 - Band and preamp ranges are provisional until the equalizer plays audio. Narrowing them
   later would reject existing presets and needs a new schema version.

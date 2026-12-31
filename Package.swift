@@ -8,6 +8,7 @@ let package = Package(
         .library(name: "SharedModels", targets: ["SharedModels"]),
         .library(name: "SonoraDSP", targets: ["SonoraDSP"]),
         .library(name: "PresetManager", targets: ["PresetManager"]),
+        .library(name: "RealtimeAudio", targets: ["RealtimeAudio"]),
     ],
     targets: [
         .target(name: "SharedModels", path: "Packages/SharedModels"),
@@ -21,6 +22,7 @@ let package = Package(
             dependencies: ["SharedModels"],
             path: "Packages/PresetManager"
         ),
+        .target(name: "RealtimeAudio", path: "Packages/RealtimeAudio"),
         // M1 experiment. No production target may depend on these.
         .target(name: "RealtimeCore", path: "Experiments/AudioRouting/RealtimeCore"),
         .target(
@@ -39,6 +41,10 @@ let package = Package(
         ),
         .testTarget(name: "SharedModelsTests", dependencies: ["SharedModels"]),
         .testTarget(name: "SonoraDSPTests", dependencies: ["SonoraDSP", "SharedModels"]),
+        .testTarget(
+            name: "RealtimeAudioTests",
+            dependencies: ["RealtimeAudio", "SharedModels", "SonoraDSP"]
+        ),
         .testTarget(
             name: "PresetManagerTests",
             dependencies: ["PresetManager", "SharedModels"]

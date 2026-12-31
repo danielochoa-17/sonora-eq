@@ -8,6 +8,36 @@ final class EqualizerProgramTests: XCTestCase {
     /// The most that the preamp may be below the level that is needed, in dB.
     private let excessRoom = 0.0511
 
+    func testOrdinaryBandsAreSortedByFrequency() throws {
+        let result = try program([(4000, 12, 1), (60, -12, 1), (1000, 0, 1), (250, 12, 1)])
+        XCTAssertEqual(result.appliedBands.map(\.frequency), [60, 250, 4000])
+        // The flat band needs no filter, and is not one that the rate cannot apply.
+        XCTAssertEqual(result.skippedBands, [])
+        XCTAssertEqual(result.filters[0], try program([(60, -12, 1)]).filters[0])
+    }
+
+    /// Long runs of cuts or boosts would amplify rounding errors.
+    func testExtremeBandsAlternateBetweenCutsAndBoosts() throws {
+        // The last pair is almost equal, as when two sliders are moved by hand.
+        for boosted in [60.0, 60.06, 59.94] {
+            let cuts = Array(repeating: (frequency: 60.0, gain: -24.0, q: 1.0), count: 16)
+            let boosts = Array(repeating: (frequency: boosted, gain: 24.0, q: 1.0), count: 16)
+            let result = try program(cuts + boosts)
+            XCTAssertEqual(result.appliedBands.count, 32)
+            var total = 0.0
+            for band in result.appliedBands {
+                total += band.gain
+                XCTAssertLessThanOrEqual(abs(total), 120)
+            }
+        }
+    }
+
+    /// Bands of equal frequency but different Q do not cancel each other, whatever their gains.
+    func testCancellingBandsOfEqualWidthStayTogether() throws {
+        let result = try program([(60, -24, 0.1), (60, -24, 20), (60, 24, 20), (60, 24, 0.1)])
+        XCTAssertEqual(result.appliedBands.map(\.q), [0.1, 0.1, 20, 20])
+    }
+
     func testCoefficientsMatchTheCookbook() throws {
         let filter = try XCTUnwrap(program([(1000, 6, 1)]).filters.first)
         XCTAssertEqual(filter.b0, 1.043953086990335, accuracy: 1e-12)

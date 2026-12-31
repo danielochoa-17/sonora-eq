@@ -214,7 +214,7 @@ This plan covers the engine and the basic equalizer. The list below is the curre
 - KTD5. **Play only a stream proven to be the tap.** The M1 rule stays: refuse a device whose own input streams are present. If AirPods have them, U2 tests a request for zero input channels for that device in the aggregate. The output is accepted only if the resulting layout holds nothing but the tap. U5 adopts this only if U2 proves it. Governs R8, R14.
 - KTD6. **Build two production modules, one C target and one executable.** `AudioRouting` holds Core Audio devices, tap and session. `AudioEngine` holds states and recovery. `RealtimeAudio` is the C callback. `SonoraCLI` is the terminal program. The planned `AudioCapture` module is dropped because one aggregate device does capture and output together. `AudioMonitoring` waits until it has real code. The engine reports state as values and does not print, so a later app can use it. M1 code is adapted, not imported. Governs R15.
 - KTD7. **Treat a microphone as in use when another process runs input on a real input device.** The process flag alone is not enough: a program reading a tap or a virtual device may also set it. Sonora excludes itself and devices known to be virtual. An unknown device counts as a microphone, which is the safe error. Governs R12.
-- KTD8. **Equalize with peaking filters and crossfade between two fixed programs.** Each band is one peaking biquad from the W3C Audio EQ Cookbook, computed in Swift and run in C, both in double precision. Single precision gives a wrong level for some valid low bands. A preset change or the on/off switch prepares the idle program and crossfades to it. "Off" has flat bands and the active preset's applied preamp, so the switch changes the tone and not the level. It is therefore quieter than Sonora stopped. When two presets need different preamps, the level moves more slowly than the filters. Starts and planned stops fade as well. Bands at or above half the sample rate are skipped and reported, because some outputs may use low rates. So are bands within 0.0001 radians per sample of that limit or of 0, where rounded coefficients can boost instead of cut. Governs R1, R3, R5.
+- KTD8. **Equalize with peaking filters and change each band on its own.** Each band is one peaking biquad from the W3C Audio EQ Cookbook, in double precision. Swift computes it to find the level, and the C callback computes it again while a change runs. A test compares both. Single precision gives a wrong level for some valid low bands. In a preset change or with the on/off switch, each band moves its gain in even steps of decibels. A new band starts at 0 dB, where the filter changes nothing, and one that leaves ends there. "Off" has flat bands and the active preset's applied preamp, so the switch changes the tone and not the level. It is therefore quieter than Sonora stopped. The level moves in the same way, so it does not jump. Mixing two sounds was rejected, both for whole presets and for each band: filters shift the phase, so common presets cancelled some tones by more than 25 dB, or by several decibels with one mix per band. In the changes measured with bands up to 12 dB, a tone stays within about 1 dB of its levels before and after, and moving stronger bands can pass them by about 3 dB for a moment. Bands keep their order by frequency, so changing one leaves the others alone. Presets so extreme that they need more than 2 s can pass that, by 6 dB in the worst case measured, and the limiter contains it. Starts and planned stops fade as well. Bands at or above half the sample rate are skipped and reported, because some outputs may use low rates. So are bands within 0.0001 radians per sample of that limit or of 0, where rounded coefficients can boost instead of cut. Governs R1, R3, R5.
 - KTD9. **Prevent clipping in two steps.** The applied preamp is the lower of the preset's value and the negative of the combined band peak. Phase shifts and input above full scale can still exceed the limit, so a stereo-linked limiter with instant attack and slow release guarantees a ceiling just below full scale. Its activity is counted. A constant bound that covers every signal would reduce the volume much more. Governs R4.
 - KTD10. **A separate watchdog ends the process if the control loop hangs.** M1 showed that audio returns when the process ends. The watchdog uses a clock that stops during sleep. Stalled callbacks are a different case and use KTD3. Governs R7.
 - KTD11. **Run in the foreground from a signed app bundle, with typed commands.** M1 captured nothing from the bare executable. The launcher opens the bundle and forwards commands through standard input. Closing the terminal ends that input, which stops Sonora. The microphone setting is a start option and a command, and is not saved between runs. Governs R13, R15.
@@ -241,11 +241,9 @@ The C callback processes audio in this order:
 ```mermaid
 flowchart TB
     In[Tap stream] --> Clean[Replace invalid samples, measure input]
-    Clean --> A[Program A: preamp and bands]
-    Clean --> B[Program B: preamp and bands]
-    A --> Mix[Crossfade]
-    B --> Mix
-    Mix --> Fade[Start and stop fade]
+    Clean --> Bands[Bands in series, each moving from its old filter to its new one]
+    Bands --> Level[Preamp]
+    Level --> Fade[Start and stop fade]
     Fade --> Limit[Limiter]
     Limit --> Out[First output pair]
 ```
@@ -284,11 +282,10 @@ sequenceDiagram
 | Settling after an event | 0.5 s | Groups events from one device change |
 | Return of the equalizer after an output change | 3 s after macOS selects the output | Provisional goal for R10 |
 | Hint that permission may be missing | 5 s of silence while another process runs output | Playback may also be paused, so it is only a hint |
-| Preset crossfade | 20 ms | Short, without a click |
-| Level change between presets | 300 ms | Smooth, not a jump |
-| Signal in the second session after its first callback | 2 s | Otherwise the original may still be audible |
+| Preset change | 300 ms, or up to 2 s with narrow, low bands | Smooth, but quick enough to compare presets. Narrow filters need time to follow |
+| Signal in the second session after its first callback | 2 s, noticed up to 0.1 s later | Otherwise the original may still be audible |
 | Stalled callback | 2 s without a call after the device starts | Well below the hang limit, so the session is rebuilt first |
-| Warm-up of new filters before a crossfade | 100 ms | Avoids a brief loss of bass |
+| Removal of a band that ended at 0 dB | When it is inaudible | Its remainder fades with a time constant of 0.1 s. A new preset does not wait for it unless too many bands are left |
 | Control loop hang | 10 s | Bluetooth calls into Core Audio can be slow |
 
 ### Assumptions
@@ -412,7 +409,7 @@ Tests/
 - **Requirements:** R1, R3, R4, R5, R14, R16, AE7
 - **Dependencies:** U3
 - **Files:** `Package.swift`, `Packages/RealtimeAudio/`, `Tests/RealtimeAudioTests/`, `Documentation/ARCHITECTURE.md`
-- **Approach:** Adapt the M1 callback and drop the marker tone. Add filters, crossfade, fade and limiter in the order of the design diagram. The control thread writes only the idle program and publishes it atomically. It never waits for the callback: it keeps only the latest pending program and checks later whether the crossfade finished. Releasing the session discards pending programs. New filters run on live input before their crossfade starts. Reset a program's filter state if it becomes invalid.
+- **Approach:** Adapt the M1 callback and drop the marker tone. Add filters, preset changes, fade and limiter in the order of the design diagram. The control thread writes only the idle program and publishes it atomically. It never waits for the callback: it keeps only the latest pending program and checks later whether the change finished. Releasing the session discards pending programs. Bands appear from 0 dB and leave to it. Reset a program's filter state if it becomes invalid.
 - **Execution note:** Write the buffer tests first with synthetic audio.
 - **Patterns to follow:** `Experiments/AudioRouting/RealtimeCore/RealtimeCore.c` for layout checks, atomics and counters.
 - **Test scenarios:**
@@ -423,15 +420,15 @@ Tests/
   - Switching a preset or turning the equalizer off during a sine causes no sample step larger than a stated bound.
   - Turning the equalizer off keeps the active preset's level at frequencies its bands do not touch.
   - Between presets with different preamps, the level changes no faster than the stated limit.
-  - A second change requested during a crossfade is applied afterwards, and the last request wins.
+  - A second change requested during another is applied afterwards, and the last request wins.
   - A 20 Hz, Q 20, 24 dB band at 192 kHz matches the level that U3 predicts.
   - Switching between two copies of the same bass program causes no audible dip, within a stated limit.
-  - If callbacks stop before or during a crossfade, the control side still returns at once and can release.
+  - If callbacks stop before or during a change, the control side still returns at once and can release.
   - Start and planned stop fade from and to exact silence.
   - NaN and infinite input give finite output, and later valid audio plays normally.
   - An unexpected layout or frame count gives silence and one stop request.
   - Very small values after silence do not slow the filters or leave a residue.
-- **Verification:** Tests pass. A review finds no allocation, lock, system call or logging in the callback. Worst-case time with 32 bands during a crossfade is recorded and stays well inside one buffer period.
+- **Verification:** Tests pass. A review finds no allocation, lock, system call or logging in the callback. Worst-case time with 32 bands during a change is recorded and stays well inside one buffer period.
 
 ### U5. Devices and audio session
 
