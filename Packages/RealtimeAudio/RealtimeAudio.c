@@ -391,6 +391,14 @@ static bool viewChannel(const AudioBufferList *list, RAChannel channel, ChannelV
     return true;
 }
 
+static uint32_t channelCount(const AudioBufferList *list) {
+    uint32_t count = 0;
+    for (uint32_t index = 0; index < list->mNumberBuffers; index++) {
+        count += list->mBuffers[index].mNumberChannels;
+    }
+    return count;
+}
+
 static void silence(AudioBufferList *list) {
     for (uint32_t index = 0; index < list->mNumberBuffers; index++) {
         if (list->mBuffers[index].mData != NULL) {
@@ -850,6 +858,7 @@ OSStatus RAProcessorIOProc(AudioObjectID device,
     // Empty buffers are a fault too, or they could keep a muter that captures nothing alive.
     const bool usable = input->mNumberBuffers == route->inputBufferCount
         && output->mNumberBuffers == route->outputBufferCount
+        && channelCount(output) == route->outputChannelCount
         && viewChannel(input, route->inputLeft, &inputs[0])
         && viewChannel(input, route->inputRight, &inputs[1])
         && viewChannel(output, route->outputLeft, &outputs[0])

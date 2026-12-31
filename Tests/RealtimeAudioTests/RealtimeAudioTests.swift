@@ -541,8 +541,8 @@ final class RealtimeAudioTests: XCTestCase {
             for (input, output) in [(other, right), (right, other)] {
                 var program = RAProgram.flat()
                 let route = RARoute(
-                    inputBufferCount: 1, outputBufferCount: 1, inputLeft: left, inputRight: input,
-                    outputLeft: left, outputRight: output
+                    inputBufferCount: 1, outputBufferCount: 1, outputChannelCount: 2,
+                    inputLeft: left, inputRight: input, outputLeft: left, outputRight: output
                 )
                 XCTAssertNil(RAProcessorCreate(48_000, route, &program))
             }
@@ -641,6 +641,21 @@ final class RealtimeAudioTests: XCTestCase {
             XCTAssertEqual(harness.call(good), [[0, 0, 0, 0]])
             XCTAssertEqual(harness.stats.layoutFaults, 1)
         }
+    }
+
+    func testChangeOfAnUnusedOutputBufferSilencesForGood() throws {
+        let left = RAChannel(buffer: 0, channel: 0, channelCount: 2)
+        let right = RAChannel(buffer: 0, channel: 1, channelCount: 2)
+        let route = RARoute(
+            inputBufferCount: 1, outputBufferCount: 2, outputChannelCount: 4,
+            inputLeft: left, inputRight: right, outputLeft: left, outputRight: right
+        )
+        let harness = try ProcessorHarness(.flat(), route: route)
+        let samples = [Float](repeating: 0.5, count: 4)
+        XCTAssertEqual(harness.call([(2, samples)], output: [(2, samples), (2, samples)]).count, 2)
+        XCTAssertFalse(RAProcessorStopRequested(harness.processor))
+        _ = harness.call([(2, samples)], output: [(2, samples), (1, [0, 0])])
+        XCTAssertTrue(RAProcessorStopRequested(harness.processor))
     }
 
     func testSilenceLeavesNoResidue() throws {
