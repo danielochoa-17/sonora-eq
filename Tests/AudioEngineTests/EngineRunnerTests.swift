@@ -179,18 +179,39 @@ final class EngineRunnerTests: XCTestCase {
         mac.conditions = .make(microphone: true)
         mac.pass(2, runner)
         XCTAssertEqual(mac.reports.last?.status, .steppedAside)
+        runner.update(mac.conditions)
+        mac.pass(5, runner)
+        mac.conditions = .make()
+        mac.pass(4, runner)
+        XCTAssertEqual(mac.reports.last?.status, .equalizing)
+    }
+
+    func testChangeJustBeforePlaybackPreventsIt() throws {
+        for change in [AudioSnapshot.make("B"), .make(microphone: true), nil] {
+            let mac = FakeMac(.make())
+            let runner = try mac.makeRunner()
+            mac.onLayoutCheck = { [unowned mac] in
+                guard mac.log.last == "mute" else { return }
+                if let change { mac.conditions = change } else { mac.failsToRead = true }
+            }
+            for _ in 0..<30 where !mac.log.contains("mute") { mac.pass(0.1, runner) }
+            mac.pass(1.2, runner)
+            XCTAssertEqual(Array(mac.log.prefix(3)), ["open A 48000", "mute", "release"])
+        }
     }
 
     func testStopRequestDuringTheLastCheckPreventsPlayback() throws {
-        let mac = FakeMac(.make())
-        let runner = try mac.makeRunner()
-        mac.onLayoutCheck = { [unowned mac] in
-            mac.isStopRequested = mac.log.last == "mute"
+        // During the check of the streams, and just before playing.
+        for isLate in [false, true] {
+            let mac = FakeMac(.make())
+            let runner = try mac.makeRunner()
+            let request = { [unowned mac] in mac.isStopRequested = mac.log.last == "mute" }
+            if isLate { mac.onPlay = request } else { mac.onLayoutCheck = request }
+            mac.pass(2, runner)
+            XCTAssertEqual(mac.log.last, "mute")
+            runner.stop()
+            XCTAssertEqual(mac.log, ["open A 48000", "mute", "release"])
         }
-        mac.pass(2, runner)
-        XCTAssertEqual(mac.log.last, "mute")
-        runner.stop()
-        XCTAssertEqual(mac.log, ["open A 48000", "mute", "release"])
     }
 
     /// No report may show the new output as if it were already equalized.
@@ -370,6 +391,7 @@ private final class FakeMac: EngineSession {
     /// What each attempt to mute finds, while there are any.
     var conditionsAtMuting: [AudioSnapshot] = []
     var onLayoutCheck: () -> Void = {}
+    var onPlay: () -> Void = {}
     private(set) var progress = 0
     private(set) var log: [String] = []
     private(set) var reports: [EngineReport] = []
@@ -398,6 +420,10 @@ private final class FakeMac: EngineSession {
                     return conditions
                 },
                 isStopRequested: { [unowned self] in isStopRequested },
+                unlessStopRequested: { [unowned self] body in
+                    onPlay()
+                    return !isStopRequested && body()
+                },
                 recordProgress: { [unowned self] in progress += 1 },
                 open: { [unowned self] in try open($0, $1, $2) }
             ),

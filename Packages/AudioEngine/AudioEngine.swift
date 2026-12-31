@@ -55,6 +55,9 @@ public final class AudioEngine: @unchecked Sendable {
                 environment: EngineEnvironment(
                     now: { HostClock.now }, snapshot: AudioObserver.snapshot,
                     isStopRequested: { [stopRequest] in stopRequest.withLock { $0 } },
+                    unlessStopRequested: { [stopRequest] body in
+                        stopRequest.withLockUnchecked { !$0 && body() }
+                    },
                     recordProgress: { [watchdog] in watchdog.recordProgress() },
                     open: { try RoutingSession(output: $0, program: $1, isCurrent: $2) }
                 ),
@@ -172,11 +175,12 @@ public final class AudioEngine: @unchecked Sendable {
         guard let ending = runner?.ending else { return }
         switch ending {
         case .requested:
-            watchdog.stop()
             timer?.cancel()
             timer = nil
             observer?.stop()
             observer = nil
+            // Last, because the observer could hang in Core Audio.
+            watchdog.stop()
         case .releaseFailed:
             // The report was already delivered. Only the end of the process returns the audio.
             _exit(EXIT_FAILURE)

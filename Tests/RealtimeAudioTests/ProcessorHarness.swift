@@ -18,12 +18,15 @@ final class ProcessorHarness {
     private let layout: Layout
 
     init(
-        _ program: RAProgram, layout: Layout = .interleaved, sampleRate: Double = 48_000
+        _ program: RAProgram, layout: Layout = .interleaved, route: RARoute? = nil,
+        sampleRate: Double = 48_000
     ) throws {
         var program = program
         self.layout = layout
         self.sampleRate = sampleRate
-        processor = try XCTUnwrap(RAProcessorCreate(sampleRate, Self.route(layout), &program))
+        processor = try XCTUnwrap(RAProcessorCreate(
+            sampleRate, route ?? Self.route(layout), &program
+        ))
     }
 
     deinit {
@@ -119,7 +122,7 @@ final class ProcessorHarness {
             buffers = 2
         }
         return RARoute(
-            inputBufferCount: buffers, outputBufferCount: buffers,
+            inputBufferCount: buffers, outputBufferCount: buffers, outputChannelCount: 2,
             inputLeft: left, inputRight: right, outputLeft: left, outputRight: right
         )
     }

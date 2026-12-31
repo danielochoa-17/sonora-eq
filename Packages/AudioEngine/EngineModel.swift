@@ -126,6 +126,7 @@ struct EngineModel {
 
     private(set) var status = EngineStatus.checking(.settling)
     private var conditions: AudioSnapshot
+    private var lastOutputUID: String?
     private var keepsDuringCalls: Bool
     private var session = Session.closed
     private var attempts = Attempts.allowed(failures: 0)
@@ -134,9 +135,9 @@ struct EngineModel {
     private var settledAt: Double?
     /// Since when the conditions are unknown, or nil if they are known.
     private var unknownSince: Double?
-    /// The attempts before the first of several recent failures. A call that starts or ends soon
-    /// after them explains them.
-    private var beforeFailures: (attempts: Attempts, time: Double)?
+    /// Recent failures, each with the attempts before it. A call that starts or ends soon after
+    /// them explains them.
+    private var recentFailures: [(attemptsBefore: Attempts, time: Double)] = []
     /// When another application last started or stopped using a microphone.
     private var lastCallChange: Double?
     private(set) var isStopping = false
@@ -145,6 +146,7 @@ struct EngineModel {
 
     init(conditions: AudioSnapshot, keepsDuringCalls: Bool) {
         self.conditions = conditions
+        lastOutputUID = conditions.output?.device.uid
         self.keepsDuringCalls = keepsDuringCalls
     }
 
@@ -181,15 +183,19 @@ struct EngineModel {
         unknownSince = nil
         if events.contains(.microphoneStarted) || events.contains(.microphoneStopped) {
             // The device often changes just before the recording starts.
-            if let beforeFailures, now - beforeFailures.time < Limit.callChange {
-                attempts = beforeFailures.attempts
+            if let first = recentFailures.first(where: { now - $0.time < Limit.callChange }) {
+                attempts = first.attemptsBefore
             }
-            beforeFailures = nil
+            recentFailures = []
             lastCallChange = now
         }
         if events.contains(.outputChanged) {
-            // Normal use, and a new device deserves its own attempts.
-            allowAttempts()
+            // Normal use, and a new device deserves its own attempts. The same device after a
+            // moment without any output does not.
+            if let uid = new.output?.device.uid, uid != lastOutputUID {
+                lastOutputUID = uid
+                allowAttempts()
+            }
             interrupt(at: now)
         } else if events.contains(.formatChanged) {
             refused = nil
@@ -287,7 +293,7 @@ struct EngineModel {
     private mutating func allowAttempts() {
         attempts = .allowed(failures: 0)
         refused = nil
-        beforeFailures = nil
+        recentFailures = []
     }
 
     /// Whether a session is open and has not played long enough to show that it works.
@@ -305,9 +311,8 @@ struct EngineModel {
         // Limited in time, because a session that changes its own device would otherwise reopen
         // forever during a call.
         if let lastCallChange, now - lastCallChange < Limit.callChange { return }
-        if beforeFailures.map({ now - $0.time >= Limit.callChange }) ?? true {
-            beforeFailures = (attempts, now)
-        }
+        recentFailures.removeAll { now - $0.time >= Limit.callChange }
+        recentFailures.append((attempts, now))
         switch attempts {
         case .allowed(let failures) where failures + 1 < Limit.failures:
             attempts = .allowed(failures: failures + 1)
