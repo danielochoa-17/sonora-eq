@@ -1,5 +1,6 @@
 import Foundation
 import RealtimeAudio
+import SharedModels
 import SonoraDSP
 import XCTest
 
@@ -77,6 +78,20 @@ final class RealtimeAudioTests: XCTestCase {
         harness.start()
         harness.play(worst)
         XCTAssertGreaterThan(harness.stats.limitedFrames, 0)
+    }
+
+    func testLimiterReturnsSlowlyToTheFullLevel() throws {
+        let harness = try ProcessorHarness(.flat())
+        harness.start()
+        harness.play([Float](repeating: 2, count: 512))
+        let output = harness.play([Float](repeating: 0.5, count: 192_000))
+        let lowestGain = Double(RACeiling) / 2
+        XCTAssertEqual(Double(output[0]), 0.5 * lowestGain, accuracy: 1e-3)
+        // After its time constant of 0.2 s, 1/e of the reduction is left.
+        XCTAssertEqual(
+            Double(output[9599]), 0.5 * (1 - (1 - lowestGain) * exp(-1)), accuracy: 1e-3
+        )
+        XCTAssertEqual(output.last, 0.5)
     }
 
     func testLimiterKeepsTheBalanceBetweenChannels() throws {
@@ -268,6 +283,37 @@ final class RealtimeAudioTests: XCTestCase {
     }
 
     /// The remainder of an old band must go on fading while the next change runs.
+    /// Three programs do not fit in the memory for two.
+    func testProgramWaitsWhileTooManyOldBandsFade() throws {
+        func program(from start: Double) throws -> RAProgram {
+            try RAProgram((0..<32).map {
+                (start * pow(1.005, Double($0)), $0.isMultiple(of: 2) ? 6 : -6, 20)
+            })
+        }
+        let input = sine(21, amplitude: 0.5, count: 480_000)
+        func framesUntilActive(_ number: UInt64, in harness: ProcessorHarness) -> UInt64 {
+            let start = harness.stats.frames
+            while harness.stats.activeProgram < number, harness.stats.frames - start < 480_000 {
+                let position = Int(harness.stats.frames) % input.count
+                harness.play(Array(input[position..<(position + 480)]))
+            }
+            XCTAssertEqual(harness.stats.activeProgram, number)
+            return harness.stats.frames - start
+        }
+        let direct = try ProcessorHarness(program(from: 100))
+        direct.start()
+        direct.set(try program(from: 400))
+        let changeFrames = framesUntilActive(2, in: direct)
+
+        let harness = try ProcessorHarness(program(from: 20))
+        harness.start()
+        harness.set(try program(from: 100))
+        _ = framesUntilActive(2, in: harness)
+        harness.set(try program(from: 400))
+        // The bands around 20 Hz need more than 0.1 s to fade.
+        XCTAssertGreaterThan(framesUntilActive(3, in: harness), changeFrames + 4800)
+    }
+
     func testNewProgramDoesNotDelayTheFade() throws {
         let harness = try ProcessorHarness(RAProgram([(40, 6, 20)]))
         harness.start()
@@ -440,6 +486,21 @@ final class RealtimeAudioTests: XCTestCase {
         XCTAssertLessThan(largestStep(output.map(abs)), 0.002)
     }
 
+    func testCountsBreaksInEachTimeline() throws {
+        let harness = try ProcessorHarness(.flat())
+        // Buffers of 2 frames. The input skips 10 frames once, the output repeats 2 frames once and
+        // loses its position once.
+        let inputs: [Double?] = [100, 102, 114, 116, 118, 120]
+        let outputs: [Double?] = [7, 9, 11, 11, nil, 500]
+        for (input, output) in zip(inputs, outputs) {
+            _ = harness.call(
+                [(2, [0, 0, 0, 0])], inputSample: input, outputSample: output
+            )
+        }
+        XCTAssertEqual(harness.stats.inputDiscontinuities, 1)
+        XCTAssertEqual(harness.stats.outputDiscontinuities, 2)
+    }
+
     func testLastRequestWins() throws {
         // At the start and in the middle of a change of 14,400 frames.
         for elapsed in [512, 10_240] {
@@ -529,6 +590,27 @@ final class RealtimeAudioTests: XCTestCase {
         for program in invalid {
             XCTAssertEqual(harness.set(program), 0)
         }
+    }
+
+    /// `RealtimeAudio` cannot import the limits of `SonoraDSP`, so it repeats them.
+    func testAcceptsTheLimitsOfSonoraDSP() throws {
+        XCTAssertEqual(EqualizerProgram.maximumBands, Int(RA_MAXIMUM_BANDS))
+        for gain in [EqualizerBand.gainRange.lowerBound, EqualizerBand.gainRange.upperBound] {
+            for q in [EqualizerBand.qRange.lowerBound, EqualizerBand.qRange.upperBound] {
+                // The processor refuses a program outside its own limits.
+                _ = try ProcessorHarness(RAProgram([(1000, gain, q)]))
+            }
+        }
+    }
+
+    func testRejectsInvalidStart() {
+        let route = ProcessorHarness.route(.interleaved)
+        var valid = RAProgram.flat()
+        var silent = RAProgram.flat(level: 0)
+        for rate in [Double.nan, .infinity, -48_000, 999, 1_000_001] {
+            XCTAssertNil(RAProcessorCreate(rate, route, [2], &valid))
+        }
+        XCTAssertNil(RAProcessorCreate(48_000, route, [2], &silent))
     }
 
     func testRejectsRoutesThatAreNotStereo() {
@@ -746,6 +828,20 @@ final class RealtimeAudioTests: XCTestCase {
         XCTAssertTrue(RAProcessorMuterLost(player.processor))
     }
 
+    func testStopsWhenAMuterKeepsRunningWithoutSignal() throws {
+        let silence = [Float](repeating: 0, count: 512)
+        let muter = try ProcessorHarness(.flat())
+        muter.play(silence)
+        // The last callback is recent and the first one is not.
+        Thread.sleep(forTimeInterval: 0.1)
+        muter.play(silence)
+        let player = try ProcessorHarness(.flat())
+        RAProcessorRequireMuter(player.processor, muter.processor, 0.05, 1e-6)
+        RAProcessorSetAudible(player.processor, true)
+        XCTAssertEqual(player.play([Float](repeating: 0.5, count: 512)), silence)
+        XCTAssertTrue(RAProcessorMuterLost(player.processor))
+    }
+
     func testStopsWhenTheMuterIsTooOldOrBroken() throws {
         let constant = [Float](repeating: 0.5, count: 512)
         let working = try ProcessorHarness(.flat())
@@ -755,9 +851,10 @@ final class RealtimeAudioTests: XCTestCase {
         let broken = try ProcessorHarness(.flat())
         _ = broken.call([])
         XCTAssertEqual(broken.stats.firstCallbackTicks, 0)
-        // A limit of 0 has always passed.
+        // A limit of 0 has always passed. One microsecond passes long before the player runs.
         for (muter, age, signal) in [
-            (working, 0.0, 3600.0), (working, 3600, 0), (working, .nan, 3600), (quiet, 3600, 0),
+            (working, 0.0, 3600.0), (working, 1e-6, 3600), (working, 3600, 0),
+            (working, .nan, 3600), (quiet, 3600, 0),
             (broken, 3600, 3600),
         ] {
             let player = try ProcessorHarness(.flat())

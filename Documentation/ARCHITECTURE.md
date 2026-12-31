@@ -57,7 +57,7 @@ Open questions:
 
 ## Known limitations
 
-- There is no application target. The only audio code is an experiment.
+- There is no application target. `RealtimeAudio` opens no device. Only the experiment plays audio.
 - `PresetManager` converts data only. It does not read or write files.
 - Band and preamp ranges are provisional until the equalizer plays audio. Narrowing them
   later would reject existing presets and needs a new schema version.

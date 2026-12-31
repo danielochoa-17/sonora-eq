@@ -76,10 +76,12 @@ final class ProcessorHarness {
     }
 
     /// Calls the callback once with any buffers, valid or not. The output has the layout and the
-    /// size of `output`, or of `input` if it is nil.
+    /// size of `output`, or of `input` if it is nil. A sample position that is nil is marked as
+    /// unknown.
     func call(
         _ input: [(channels: Int, samples: [Float])],
-        output: [(channels: Int, samples: [Float])]? = nil
+        output: [(channels: Int, samples: [Float])]? = nil,
+        inputSample: Double? = nil, outputSample: Double? = nil
     ) -> [[Float]] {
         let inputList = Self.makeList(input)
         // Old data proves that the callback clears what it does not write.
@@ -91,14 +93,23 @@ final class ProcessorHarness {
             Self.free(outputList)
         }
         var now = AudioTimeStamp()
-        var inputTime = AudioTimeStamp()
-        var outputTime = AudioTimeStamp()
+        var inputTime = Self.time(inputSample)
+        var outputTime = Self.time(outputSample)
         let status = RAProcessorIOProc(
             0, &now, inputList.unsafePointer, &inputTime, outputList.unsafeMutablePointer,
             &outputTime, UnsafeMutableRawPointer(processor)
         )
         XCTAssertEqual(status, noErr)
         return outputList.map { Array(UnsafeMutableBufferPointer<Float>($0)) }
+    }
+
+    private static func time(_ sample: Double?) -> AudioTimeStamp {
+        var time = AudioTimeStamp()
+        if let sample {
+            time.mSampleTime = sample
+            time.mFlags = .sampleTimeValid
+        }
+        return time
     }
 
     private func arrange(
@@ -110,7 +121,7 @@ final class ProcessorHarness {
         }
     }
 
-    private static func route(_ layout: Layout) -> RARoute {
+    static func route(_ layout: Layout) -> RARoute {
         let left: RAChannel
         let right: RAChannel
         let buffers: UInt32

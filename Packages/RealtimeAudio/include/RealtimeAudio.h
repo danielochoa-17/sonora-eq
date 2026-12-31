@@ -87,7 +87,7 @@ extern const float RASignalThreshold;
 /// Starts silent. One control thread may call the functions below while the callback runs.
 ///
 /// `outputChannelCounts` holds the approved number of channels of every output buffer, also of the
-/// unused ones. It is copied.
+/// unused ones. It is copied. `sampleRate` goes from 1000 to 1,000,000 Hz.
 ///
 /// Returns NULL if the sample rate, route or program is invalid, or memory is unavailable.
 RAProcessor *_Nullable RAProcessorCreate(double sampleRate, RARoute route,
