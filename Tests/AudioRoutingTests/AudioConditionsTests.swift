@@ -79,6 +79,16 @@ final class AudioConditionsTests: XCTestCase {
         XCTAssertFalse(isInUse(.running([device(inputStreams: 1)]), pid: 1))
     }
 
+    func testAssumptionsAreMarked() {
+        func isFullyRead(_ input: AudioProcess.Input) -> Bool {
+            AudioProcess(pid: 2, input: input, isRunningOutput: false).isFullyRead
+        }
+        XCTAssertTrue(isFullyRead(.idle))
+        XCTAssertTrue(isFullyRead(.running([device()])))
+        XCTAssertFalse(isFullyRead(.running([device(), nil])))
+        XCTAssertFalse(isFullyRead(.unreadable))
+    }
+
     func testOnlyOtherProcessesCountAsPlayback() {
         func snapshot(_ pid: Int32) -> AudioSnapshot {
             let process = AudioProcess(pid: pid, input: .idle, isRunningOutput: true)
