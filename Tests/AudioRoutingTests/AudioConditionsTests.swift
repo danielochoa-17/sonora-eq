@@ -49,6 +49,7 @@ final class AudioConditionsTests: XCTestCase {
         let wide = try layout([1, 1], [6]).route()
         XCTAssertEqual([wide.outputLeft.channel, wide.outputRight.channel], [0, 1])
         XCTAssertEqual(wide.outputLeft.channelCount, 6)
+        XCTAssertEqual(try layout([2], [2, 2, 1]).route().outputChannelCount, 5)
         for (input, output) in [([2, 1], [2]), ([1], [2]), ([2], [1]), ([], [2]), ([2], [])] {
             XCTAssertThrowsError(try layout(input, output).route()) {
                 XCTAssertEqual(

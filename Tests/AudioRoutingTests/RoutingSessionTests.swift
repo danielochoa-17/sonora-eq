@@ -167,18 +167,28 @@ final class RoutingSessionTests: XCTestCase {
 
     func testFaultWhileTheSecondTapStartsCancelsMuting() throws {
         let session = try open()
-        hardware.onStart = { [hardware] in hardware.runCallback(1, sample: 0.5, inputBuffers: 0) }
+        hardware.onStart = { [unowned hardware] in hardware.runCallback(1, sample: 0.5, inputBuffers: 0) }
         XCTAssertThrowsError(try session.mute { true }) { error in
             guard case SessionOpeningError.cancelled = error else { return XCTFail("\(error)") }
         }
         XCTAssertEqual(hardware.steps.last, "destroy tap 3")
+
+        // The conditions can be slow to read, and the callback runs meanwhile.
+        hardware.onStart = {}
+        XCTAssertThrowsError(try session.mute { [hardware] in
+            if hardware.steps.last == "start 6" {
+                hardware.runCallback(2, sample: 0.5, inputBuffers: 0)
+            }
+            return true
+        })
+        XCTAssertEqual(hardware.steps.last, "destroy tap 5")
         XCTAssertTrue(session.release().isEmpty)
     }
 
     /// Reading the device can be slow, and a request to stop can arrive meanwhile.
     func testStopDuringTheLastReadingPreventsTheStart() {
         var isStopped = false
-        hardware.onRateReading = { [hardware] in
+        hardware.onRateReading = { [unowned hardware] in
             isStopped = hardware.steps.contains("add listener 2")
         }
         XCTAssertThrowsError(try RoutingSession(
@@ -218,7 +228,7 @@ final class RoutingSessionTests: XCTestCase {
         for _ in 0..<4 { hardware.runCallback(0, sample: 0.5) }
 
         var last: Float = 1
-        hardware.onWait = { [hardware] in
+        hardware.onWait = { [unowned hardware] in
             XCTAssertFalse(hardware.steps.contains("stop 4"))
             last = hardware.runCallback(0, sample: 0.5)
         }

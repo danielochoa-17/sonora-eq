@@ -56,11 +56,11 @@ final class TapReader {
                 try hardware.removeOverloadListener(from: device, processor: processor)
             }
             // The snapshot of the caller does not show the streams of the aggregate device.
-            // The caller comes last, because the other readings can be slow.
+            // The caller comes after the other slow readings, and the callback can fail during any.
             func isUnchanged() throws -> Bool {
                 try hardware.layout(of: device) == layout
                     && hardware.sampleRate(of: device) == sampleRate
-                    && !RAProcessorStopRequested(processor) && isCurrent()
+                    && isCurrent() && !RAProcessorStopRequested(processor)
             }
             guard try isUnchanged() else { throw Cancellation() }
             try hardware.start(device, callback: callback)
