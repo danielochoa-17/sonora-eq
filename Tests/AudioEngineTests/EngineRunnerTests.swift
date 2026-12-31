@@ -121,6 +121,59 @@ final class EngineRunnerTests: XCTestCase {
         XCTAssertEqual(mac.log.last, "release")
     }
 
+    /// The microphone stops before the observer reads it, so no notification follows.
+    func testRecoversFromAMicrophoneThatOnlyTheOpeningSaw() throws {
+        let mac = FakeMac(.make())
+        let runner = try mac.makeRunner()
+        mac.conditions = .make(microphone: true)
+        mac.pass(0.1, runner)
+        XCTAssertEqual(mac.log, ["open A 48000", "cancel"])
+        mac.conditions = .make()
+        mac.pass(2.5, runner)
+        XCTAssertEqual(mac.reports.last?.status, .equalizing)
+    }
+
+    func testDeviceThatChangesItselfWhileOpeningIsAFailure() throws {
+        let mac = FakeMac(.make())
+        mac.changesWhileOpening = true
+        let runner = try mac.makeRunner()
+        mac.pass(10, runner)
+        XCTAssertEqual(mac.log.filter { $0.hasPrefix("open") }.count, 3)
+        XCTAssertEqual(mac.reports.last?.status, .unchanged(.keepsFailing(retries: true)))
+    }
+
+    func testChecksTheStreamsBeforePlaying() throws {
+        let mac = FakeMac(.make())
+        let runner = try mac.makeRunner()
+        while mac.log.last != "mute" { mac.pass(0.1, runner) }
+        mac.keepsLayout = false
+        mac.pass(0.1, runner)
+        XCTAssertEqual(mac.log.suffix(2), ["mute", "release"])
+    }
+
+    func testFailedReadingAfterAWakeIsRepeated() throws {
+        let mac = FakeMac(.make())
+        let runner = try mac.makeRunner()
+        mac.pass(1.5, runner)
+        mac.failsToRead = true
+        runner.wake()
+        mac.pass(3, runner)
+        XCTAssertEqual(mac.log.last, "release")
+        XCTAssertNotNil(mac.reports.last?.lastProblem)
+        mac.failsToRead = false
+        mac.pass(3, runner)
+        XCTAssertEqual(mac.reports.last?.status, .equalizing)
+    }
+
+    func testEachActionFeedsTheWatchdog() throws {
+        let mac = FakeMac(.make())
+        let runner = try mac.makeRunner()
+        mac.pass(1.5, runner)
+        XCTAssertEqual(mac.progress, 2)
+        runner.wake()
+        XCTAssertEqual(mac.progress, 3)
+    }
+
     func testRepeatedFailuresToOpenAreReported() throws {
         let mac = FakeMac(.make())
         mac.failsToOpen = true
@@ -154,6 +207,10 @@ private final class FakeMac: EngineSession {
     var failsToOpen = false
     var failsToRelease = false
     var keepsLayout = true
+    /// The aggregate device changes while it opens, which the conditions do not show.
+    var changesWhileOpening = false
+    var failsToRead = false
+    private(set) var progress = 0
     private(set) var log: [String] = []
     private(set) var reports: [EngineReport] = []
     private(set) var program: RAProgram?
@@ -175,8 +232,12 @@ private final class FakeMac: EngineSession {
             keepsDuringCalls: false, conditions: conditions,
             environment: EngineEnvironment(
                 now: { [unowned self] in now },
-                snapshot: { [unowned self] in conditions },
+                snapshot: { [unowned self] in
+                    if failsToRead { throw Failure() }
+                    return conditions
+                },
                 isStopRequested: { [unowned self] in isStopRequested },
+                recordProgress: { [unowned self] in progress += 1 },
                 open: { [unowned self] in try open($0, $1, $2) }
             ),
             report: { [unowned self] in reports.append($0) }
@@ -206,7 +267,7 @@ private final class FakeMac: EngineSession {
     }
 
     private func cancelIfChanged(_ isCurrent: () throws -> Bool) throws {
-        guard try !isCurrent() else { return }
+        guard try !isCurrent() || changesWhileOpening else { return }
         log.append("cancel")
         throw SessionOpeningError.cancelled
     }

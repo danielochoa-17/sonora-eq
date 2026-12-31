@@ -22,6 +22,8 @@ struct EngineEnvironment {
     var snapshot: () throws -> AudioSnapshot
     /// Whether another thread asked the engine to stop.
     var isStopRequested: () -> Bool
+    /// Tells the watchdog that an action ended. Several slow ones can follow each other.
+    var recordProgress: () -> Void
     var open: (
         _ output: AudioDevice,
         _ program: (Double) throws -> RAProgram,
@@ -33,6 +35,9 @@ struct EngineEnvironment {
 final class EngineRunner {
     /// Reading the streams asks Core Audio, so it is less frequent than reading the callbacks.
     private static let layoutCheckSeconds = 1.0
+    /// Shorter than the time that the model waits for events to settle, so that it then decides
+    /// with fresh conditions.
+    private static let refreshSeconds = 0.4
 
     private let environment: EngineEnvironment
     private let report: (EngineReport) -> Void
@@ -42,7 +47,10 @@ final class EngineRunner {
     private(set) var settings: EqualizerSettings
     private var session: (any EngineSession)?
     private var isPlaying = false
-    private var lastLayoutCheck = 0.0
+    /// Nil if the session was not checked since it opened its last device.
+    private var lastLayoutCheck: Double?
+    /// When to read the conditions without a notification.
+    private var refreshTime: Double?
     private var skippedBands: [EqualizerBand] = []
     private var lastProblem: String?
     private var lastReport: EngineReport?
@@ -69,11 +77,14 @@ final class EngineRunner {
     /// Call it several times per second.
     func tick() {
         guard ending == nil else { return }
+        refreshConditions()
+        guard ending == nil else { return }
         guard let session, let reading = session.read() else { return handle(.time) }
-        if reading.muting != nil, !isPlaying { isPlaying = session.playWhenMuted() }
+        let hasFault = reading.hasFault || !hasApprovedLayout(session)
+        if reading.muting != nil, !isPlaying, !hasFault { isPlaying = session.playWhenMuted() }
         handle(.reading(EngineModel.Reading(
             hasSignal: reading.inputPeak >= RASignalThreshold,
-            hasFault: reading.hasFault || !hasApprovedLayout(session),
+            hasFault: hasFault,
             captureCallbacks: reading.capture.callbacks,
             mutingCallbacks: reading.muting?.callbacks
         )))
@@ -84,9 +95,21 @@ final class EngineRunner {
         handle(.conditions(snapshot))
     }
 
-    func wake() { handle(.wake) }
+    /// The observer could not read the conditions, and tries again.
+    func reportFailedReading(_ error: any Error) {
+        lastProblem = "\(error)"
+        handle(.failedConditions)
+    }
 
-    func retry() { handle(.retry) }
+    func wake() {
+        scheduleRefresh()
+        handle(.wake)
+    }
+
+    func retry() {
+        scheduleRefresh()
+        handle(.retry)
+    }
 
     func stop() { handle(.stop) }
 
@@ -112,6 +135,23 @@ final class EngineRunner {
         publish()
     }
 
+    /// The observer reports only what changed since its own last reading. It can miss a change that
+    /// this runner saw while a session opened, and that ended before the observer read it.
+    private func refreshConditions() {
+        guard let time = refreshTime, environment.now() >= time else { return }
+        refreshTime = nil
+        do {
+            update(try environment.snapshot())
+        } catch {
+            scheduleRefresh()
+            reportFailedReading(error)
+        }
+    }
+
+    private func scheduleRefresh() {
+        refreshTime = environment.now() + Self.refreshSeconds
+    }
+
     // MARK: - Actions
 
     private func handle(_ event: EngineModel.Event) {
@@ -119,11 +159,17 @@ final class EngineRunner {
         while let event = next, ending == nil {
             guard let action = model.handle(event, at: environment.now()) else { break }
             publish()
+            let earlier = conditions
             let result = perform(action)
+            environment.recordProgress()
             next = result.map { .result($0) }
             if result == .cancelled {
+                scheduleRefresh()
                 // Do not wait for the notification of the change that was just seen.
-                _ = model.handle(.result(.cancelled), at: environment.now())
+                _ = model.handle(
+                    .result(wasInterrupted(since: earlier) ? .cancelled : .failed),
+                    at: environment.now()
+                )
                 next = .conditions(conditions)
             }
         }
@@ -135,6 +181,7 @@ final class EngineRunner {
         switch action {
         case .open:
             guard let output = conditions.output else { return .cancelled }
+            lastLayoutCheck = nil
             return result { [self] in
                 session = try environment.open(output.device, { [self] rate in
                     let design = try settings.design(sampleRate: rate)
@@ -144,6 +191,8 @@ final class EngineRunner {
             }
         case .mute:
             guard let session else { return .failed }
+            // The second device must be checked before anything plays.
+            lastLayoutCheck = nil
             return result { [self] in try session.mute(isCurrent: isCurrent) }
         case .release:
             let failures = session?.release() ?? []
@@ -193,9 +242,16 @@ final class EngineRunner {
             && (keepsDuringCalls || !now.isMicrophoneInUse)
     }
 
+    /// Whether something outside cancelled an action. If not, opening the session changed the
+    /// device itself, and repeating that forever would not help.
+    private func wasInterrupted(since earlier: AudioSnapshot) -> Bool {
+        environment.isStopRequested() || (!keepsDuringCalls && conditions.isMicrophoneInUse)
+            || conditions.output?.device.uid != earlier.output?.device.uid
+    }
+
     private func hasApprovedLayout(_ session: any EngineSession) -> Bool {
         let now = environment.now()
-        guard now - lastLayoutCheck >= Self.layoutCheckSeconds else { return true }
+        if let last = lastLayoutCheck, now - last < Self.layoutCheckSeconds { return true }
         lastLayoutCheck = now
         do {
             guard try !session.hasApprovedLayout() else { return true }

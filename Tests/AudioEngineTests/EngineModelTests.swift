@@ -42,6 +42,17 @@ final class EngineModelTests: XCTestCase {
         XCTAssertEqual(run.actions, [.open])
     }
 
+    /// A delayed reading holds the peak of the whole delay.
+    func testADelayedReadingDoesNotConfirmASound() {
+        var run = Run(.make())
+        run.pass(0.2, signal: true)
+        run.wait(1)
+        run.pass(0.1, signal: true)
+        XCTAssertEqual(run.actions, [.open])
+        run.pass(1.1, signal: true)
+        XCTAssertEqual(run.actions, [.open, .mute])
+    }
+
     func testPlaybackThatStopsClosesTheConfirmingSession() {
         var run = Run(.make())
         run.send(.time)
@@ -237,6 +248,48 @@ final class EngineModelTests: XCTestCase {
         XCTAssertEqual(run.status, .unchanged(.keepsFailing(retries: true)))
     }
 
+    func testRateChangesWhileConfirmingAreFailures() {
+        var run = Run(.make())
+        for rate in [44_100.0, 48_000, 44_100] {
+            run.pass(0.6, signal: true)
+            XCTAssertEqual(run.actions.last, .open)
+            run.send(.conditions(.make(rate: rate)))
+        }
+        run.pass(0.6)
+        XCTAssertEqual(run.status, .unchanged(.keepsFailing(retries: true)))
+    }
+
+    /// Wireless headphones change their rate when a call starts.
+    func testCallsAreNotFailures() {
+        var run = Run.equalizing()
+        for _ in 0..<5 {
+            run.send(.conditions(.make(rate: 24_000, microphone: true)))
+            run.pass(1)
+            XCTAssertEqual(run.status, .steppedAside)
+            run.send(.conditions(.make()))
+            run.pass(2, signal: true)
+            XCTAssertEqual(run.status, .equalizing)
+        }
+    }
+
+    func testUnreadableConditionsEndTheSessionOnlyIfTheyPersist() {
+        var run = Run.equalizing()
+        run.send(.failedConditions)
+        run.pass(5, signal: true)
+        run.send(.failedConditions)
+        run.pass(0.3, signal: true)
+        run.send(.failedConditions)
+        XCTAssertEqual(run.actions, [])
+        for _ in 0..<20 {
+            run.pass(0.3, signal: true)
+            run.send(.failedConditions)
+        }
+        XCTAssertEqual(run.actions, [.release])
+        XCTAssertEqual(run.status, .checking(.settling))
+        run.pass(2, signal: true)
+        XCTAssertEqual(run.status, .equalizing)
+    }
+
     func testStablePlaybackClearsEarlierFailures() {
         var run = Run.equalizing()
         for _ in 0..<3 {
@@ -306,25 +359,43 @@ final class EngineModelTests: XCTestCase {
     }
 
     /// Every order of events must keep the rules that protect the sound.
-    func testRandomEventsNeverMuteWithoutConfirmedSignal() {
+    func testRandomEventsKeepTheRules() {
         var random = SeededGenerator(state: 11)
         for _ in 0..<300 {
             var run = Run(.make())
             run.checksRules = true
+            var output = "A"
+            var keeps = false
             for _ in 0..<60 {
                 switch Int.random(in: 0..<9, using: &random) {
-                case 0: run.send(.conditions(.make("B")))
-                case 1: run.send(.conditions(.make(microphone: true)))
-                case 2: run.send(.conditions(.make(playing: false)))
-                case 3: run.send(.conditions(.make(rate: 44_100)))
-                case 4: run.send(.wake)
+                case 0:
+                    run.send(.conditions(.make("B")))
+                    if output != "B" { XCTAssertFalse(run.isOpen) }
+                    output = "B"
+                case 1:
+                    run.send(.conditions(.make(microphone: true)))
+                    if output != "A" || !keeps { XCTAssertFalse(run.isOpen) }
+                    output = "A"
+                case 2:
+                    run.send(.conditions(.make(playing: false)))
+                    output = "A"
+                case 3:
+                    run.send(.conditions(.make(rate: 44_100)))
+                    output = "A"
+                case 4:
+                    run.send(.wake)
+                    XCTAssertFalse(run.isOpen)
                 case 5: run.send(.retry)
-                case 6: run.send(.keepDuringCalls(Bool.random(using: &random)))
+                case 6:
+                    keeps = Bool.random(using: &random)
+                    run.send(.keepDuringCalls(keeps))
                 case 7:
                     run.results = [
                         [:], [.open: .failed], [.mute: .failed], [.mute: .cancelled],
                     ].randomElement(using: &random) ?? [:]
-                default: run.send(.conditions(.make()))
+                default:
+                    run.send(.conditions(.make()))
+                    output = "A"
                 }
                 run.pass(
                     Double.random(in: 0...4, using: &random),
@@ -338,9 +409,9 @@ final class EngineModelTests: XCTestCase {
         var timer = WatchdogTimer(now: 100)
         XCTAssertFalse(timer.hasExpired(at: 109.9))
         XCTAssertTrue(timer.hasExpired(at: 110))
-        // The clock does not advance during sleep, so a night passes as no time.
         timer.recordProgress(at: 110)
-        XCTAssertFalse(timer.hasExpired(at: 110))
+        XCTAssertFalse(timer.hasExpired(at: 119.9))
+        XCTAssertTrue(timer.hasExpired(at: 120))
     }
 }
 
@@ -354,7 +425,7 @@ private struct Run {
     private var now = 1000.0
     private var callbacks: UInt64 = 0
     private var mutingCallbacks: UInt64 = 0
-    private var isOpen = false
+    private(set) var isOpen = false
     private var isMuted = false
     private var signalSeconds = 0.0
 
@@ -391,6 +462,11 @@ private struct Run {
             }
             next = .result(result)
         }
+    }
+
+    /// Lets time pass without a reading.
+    mutating func wait(_ seconds: Double) {
+        now += seconds
     }
 
     /// Sends readings ten times per second, as the engine does.

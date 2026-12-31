@@ -7,8 +7,12 @@ import SharedModels
 /// Plays the audio of the Mac through an equalizer preset, and gives the original audio back
 /// whenever it cannot.
 ///
-/// Every method returns at once, except `start`. The work happens on a private queue.
+/// Every method returns at once, except `start`. The work happens on a private queue. A started
+/// engine keeps itself in memory until `stop`, so that it always gives the original audio back.
 public final class AudioEngine: @unchecked Sendable {
+    /// The engine has not started, or has ended.
+    public struct NotRunning: Error {}
+
     // Unchecked because every mutable property is used only on `queue`.
 
     private static let tickMilliseconds = 100
@@ -44,6 +48,7 @@ public final class AudioEngine: @unchecked Sendable {
                 environment: EngineEnvironment(
                     now: { HostClock.now }, snapshot: AudioObserver.snapshot,
                     isStopRequested: { [stopRequest] in stopRequest.withLock { $0 } },
+                    recordProgress: { [watchdog] in watchdog.recordProgress() },
                     open: { try RoutingSession(output: $0, program: $1, isCurrent: $2) }
                 ),
                 report: report
@@ -59,12 +64,12 @@ public final class AudioEngine: @unchecked Sendable {
         }
     }
 
-    /// - Parameter completion: Receives the error if the preset cannot be used, or nil. The
-    ///   previous preset then stays.
+    /// - Parameter completion: Receives nil, or the error if the preset cannot be used or the
+    ///   engine is not running. After an error, the previous preset stays.
     public func setPreset(
         _ preset: EqualizerPreset, completion: @escaping @Sendable ((any Error)?) -> Void
     ) {
-        perform { runner in
+        perform(otherwise: { completion(NotRunning()) }) { runner in
             var settings = runner.settings
             settings.preset = preset
             do {
@@ -111,22 +116,28 @@ public final class AudioEngine: @unchecked Sendable {
         }
     }
 
-    private func perform(_ work: @escaping @Sendable (EngineRunner) -> Void) {
+    private func perform(
+        otherwise: @escaping @Sendable () -> Void = {},
+        _ work: @escaping @Sendable (EngineRunner) -> Void
+    ) {
         queue.async { [self] in
-            guard let runner, runner.ending == nil else { return }
+            guard let runner, runner.ending == nil else { return otherwise() }
             work(runner)
             finishIfEnded()
         }
     }
 
     private func receive(_ result: Result<AudioObserver.Update, any Error>) {
-        // The observer repeats a failed reading, and a session is never opened without a new one.
-        guard let runner, case .success(let update) = result else { return }
-        // After either of them, the earlier session may no longer work.
-        if update.events.contains(.wake) || update.events.contains(.serviceRestarted) {
+        guard let runner, runner.ending == nil else { return }
+        switch result {
+        case .success(let update)
+            where update.events.contains(.wake) || update.events.contains(.serviceRestarted):
+            // In both cases the earlier session may no longer work.
             runner.wake()
-        } else {
+        case .success(let update):
             runner.update(update.snapshot)
+        case .failure(let error):
+            runner.reportFailedReading(error)
         }
         finishIfEnded()
     }
@@ -137,8 +148,8 @@ public final class AudioEngine: @unchecked Sendable {
             deadline: .now(), repeating: .milliseconds(Self.tickMilliseconds),
             leeway: .milliseconds(Self.tickMilliseconds / 5)
         )
-        timer.setEventHandler { [weak self] in
-            guard let self else { return }
+        // Strong on purpose, until the timer is cancelled.
+        timer.setEventHandler { [self] in
             watchdog.recordProgress()
             runner?.tick()
             finishIfEnded()

@@ -15,6 +15,11 @@ struct EngineModel {
         static let hint = 5.0
         /// Reopening without signal, in case permission was granted meanwhile.
         static let reopening = 30.0
+        /// Longest time between two readings that count as the same sound.
+        static let readingGap = 0.5
+        /// Failed readings of the conditions for this long end a session, because a microphone
+        /// could have started. Shorter failures are normal while a device changes.
+        static let unreliable = 1.0
         /// Groups the events of one change.
         static let settling = 0.5
         /// No callback in this time means that the device stalled.
@@ -31,6 +36,8 @@ struct EngineModel {
     enum Event: Equatable {
         case conditions(AudioSnapshot)
         case wake
+        /// The conditions could not be read. Another reading follows soon.
+        case failedConditions
         case reading(Reading)
         case time
         /// The owner asks for another attempt.
@@ -85,6 +92,7 @@ struct EngineModel {
     private struct Confirming {
         let start: Double
         var signalStart: Double?
+        var lastReading: Double
         var progress: Progress
     }
 
@@ -117,6 +125,8 @@ struct EngineModel {
     /// The output that a session could not use. The conditions alone did not show it.
     private var refused: (output: AudioSnapshot.Output, reason: UnsupportedOutput)?
     private var settledAt: Double?
+    /// The first and the latest of several failed readings of the conditions in a row.
+    private var failedConditions: (first: Double, latest: Double)?
     private var isStopping = false
     private var hasEnded = false
     private var pending: Action?
@@ -132,6 +142,7 @@ struct EngineModel {
         switch event {
         case .result(let result): finish(result, at: now)
         case .conditions(let new): update(new, at: now)
+        case .failedConditions: conditionsFailed(at: now)
         case .reading(let reading): update(reading, at: now)
         case .time: break
         case .wake:
@@ -161,11 +172,26 @@ struct EngineModel {
             interrupt(at: now)
         } else if events.contains(.formatChanged) {
             refused = nil
-            countFailureOfNewSession(at: now)
+            // A call changes the rate of wireless headphones, which is not a failure.
+            if keepsDuringCalls || !events.contains(.microphoneStarted) {
+                countFailureOfNewSession(at: now)
+            }
             interrupt(at: now)
         } else if events.contains(.microphoneStarted) || events.contains(.microphoneStopped) {
             // These usually come with changes of rate or output.
             if !keepsDuringCalls { interrupt(at: now) }
+        }
+    }
+
+    private mutating func conditionsFailed(at now: Double) {
+        let isSameProblem = failedConditions.map { now - $0.latest < Limit.unreliable } ?? false
+        let first = isSameProblem ? failedConditions?.first ?? now : now
+        failedConditions = (first, now)
+        if case .closed = session {
+            // Nothing opens without knowing the conditions.
+            settledAt = now + Limit.settling
+        } else if now - first >= Limit.unreliable {
+            interrupt(at: now)
         }
     }
 
@@ -175,6 +201,9 @@ struct EngineModel {
             return
         case .confirming(var state):
             state.progress.update(reading.captureCallbacks, at: now)
+            // After a gap, the peak could come from any moment in it.
+            if now - state.lastReading > Limit.readingGap { state.signalStart = nil }
+            state.lastReading = now
             state.signalStart = reading.hasSignal ? state.signalStart ?? now : nil
             session = .confirming(state)
             if reading.hasFault || now - state.progress.time >= Limit.stall {
@@ -214,7 +243,9 @@ struct EngineModel {
         case .succeeded:
             switch action {
             case .open:
-                session = .confirming(Confirming(start: now, progress: Progress(time: now)))
+                session = .confirming(Confirming(
+                    start: now, lastReading: now, progress: Progress(time: now)
+                ))
             case .mute:
                 session = .equalizing(Equalizing(
                     start: now, lastSignal: now, capture: Progress(time: now),
@@ -242,10 +273,12 @@ struct EngineModel {
     }
 
     private mutating func countFailureOfNewSession(at now: Double) {
-        guard case .equalizing(let state) = session, now - state.start < Limit.stable else {
-            return
+        switch session {
+        case .closed: return
+        case .confirming: countFailure(at: now)
+        case .equalizing(let state) where now - state.start < Limit.stable: countFailure(at: now)
+        case .equalizing: return
         }
-        countFailure(at: now)
     }
 
     private mutating func countFailure(at now: Double) {
