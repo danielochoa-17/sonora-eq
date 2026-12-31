@@ -4,7 +4,8 @@ import SharedModels
 public struct EqualizerProgram: Equatable, Sendable {
     public static let maximumBands = 32
 
-    /// The bands that apply, in the order of `filters`: by frequency, except in extreme presets.
+    /// The bands that change the sound, in the order of `filters`: by frequency, except in extreme
+    /// presets.
     public let appliedBands: [EqualizerBand]
     /// One filter for each applied band. The order matters, see `ordered`.
     public let filters: [BiquadCoefficients]
@@ -28,7 +29,8 @@ public struct EqualizerProgram: Equatable, Sendable {
         }
         var applied: [AppliedBand] = []
         var skipped: [EqualizerBand] = []
-        for band in preset.bands {
+        // A flat band would only stand between two filters that belong together in a change.
+        for band in preset.bands where band.gain != 0 {
             if band.frequency < sampleRate / 2,
                let filter = try BiquadCoefficients.peaking(band, sampleRate: sampleRate) {
                 applied.append((band, filter))
@@ -69,6 +71,8 @@ public struct EqualizerProgram: Equatable, Sendable {
         return result
     }
 
-    /// In decibels. Most presets stay within it, so they keep the order by frequency.
-    private static let highestTotal = 60.0
+    /// In decibels. Only extreme presets pass it. All others keep the order by frequency, so a band
+    /// that does not change keeps its place when another one does. Rounding errors stay
+    /// below -150 dB at this limit.
+    private static let highestTotal = 120.0
 }

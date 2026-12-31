@@ -95,8 +95,9 @@ void RAProcessorDestroy(RAProcessor *processor);
 /// is dropped if a newer one arrives.
 ///
 /// Each band then moves from its old filter to its new one, in 20 ms, or 300 ms if the levels
-/// differ. Narrow, low bands take up to 2 s. Halfway, a tone can be a few decibels quieter than at
-/// both ends. With extreme presets it can also be louder, and the limiter contains it.
+/// differ, or up to 2 s if narrow, low bands must follow the change. Halfway, a tone can be a few
+/// decibels quieter than at both ends. With narrow bands it can also be a little louder, and the
+/// limiter contains it.
 ///
 /// A program that has not started is replaced, so the last request wins. Returns the number that
 /// `activeProgram` will reach, or 0 if the program is invalid.

@@ -445,12 +445,27 @@ static void startPhase(RAProcessor *processor, Phase phase, uint32_t frames) {
     processor->phaseLength = frames;
 }
 
-/// Seconds in which the slowest part of the filter's memory falls to 1/e.
-static double timeConstant(const RAFilter *filter, double sampleRate) {
-    const double discriminant = filter->a1 * filter->a1 - 4 * filter->a2;
-    const double radius = discriminant > 0
-        ? (fabs(filter->a1) + sqrt(discriminant)) / 2 : sqrt(filter->a2);
-    return radius > 0 ? -1 / (log(radius) * sampleRate) : 0;
+/// Seconds in which the slowest part of a response falls to 1% of its start. The response belongs
+/// to the polynomial 1 + first * z^-1 + second * z^-2.
+static double settlingTime(double first, double second, double sampleRate) {
+    const double discriminant = first * first - 4 * second;
+    const double radius
+        = discriminant > 0 ? (fabs(first) + sqrt(discriminant)) / 2 : sqrt(second);
+    return radius > 0 && radius < 1 ? -kSettledTimeConstants / (log(radius) * sampleRate) : 0;
+}
+
+/// Time until the memory of a filter that starts empty has settled.
+static double warmUpTime(const RAFilter *filter, double sampleRate) {
+    return settlingTime(filter->a1, filter->a2, sampleRate);
+}
+
+/// Time that a filter needs to follow a change of its input without being heard. A narrow cut
+/// settles as fast as a wide filter, but the sound that it removes returns as slowly as the
+/// opposite boost settles.
+static double followingTime(const RAFilter *filter, double sampleRate) {
+    const double opposite = filter->b0 != 0
+        ? settlingTime(filter->b1 / filter->b0, filter->b2 / filter->b0, sampleRate) : 0;
+    return fmax(warmUpTime(filter, sampleRate), opposite);
 }
 
 /// Linear gain of a filter at a frequency in hertz.
@@ -464,20 +479,31 @@ static double gainAt(const RAFilter *filter, double frequency, double sampleRate
                 filter->a1 * sine + filter->a2 * sine2);
 }
 
-/// Spreads a change of linear gain over some frames.
-///
-/// Even steps of amplitude would raise a tone halfway between a cut and a boost, by several
-/// decibels with many bands. Even steps of decibels would lower it, because the two filters shift
-/// the tone in opposite directions. The square root is between both and stays closest to the
-/// levels at the ends.
-static Glide glideBetween(double current, double next, uint32_t frames) {
-    const double ratio = sqrt(next / current);
-    // Filters that are not peaks can have no gain here.
+/// Spreads a change of linear gain over some frames. `ratio` sets the curve: 1 for even steps of
+/// amplitude, and the next gain divided by the current one for even steps of decibels.
+static Glide makeGlide(double ratio, uint32_t frames) {
+    // Filters that are not peaks can have no gain at their frequency.
     if (!isfinite(ratio) || ratio <= 0 || fabs(ratio - 1) < 1e-6) {
         return (Glide){.factor = 1, .increment = 1.0 / frames};
     }
     const double growth = expm1(log(ratio) / frames);
     return (Glide){.factor = 1 + growth, .increment = growth / (ratio - 1)};
+}
+
+static Glide glideForStage(const Stage *stage, double sampleRate, uint32_t frames) {
+    const RAFilter *current = &stage->current.filter, *next = &stage->next.filter;
+    if (!stage->hasNext) {
+        return makeGlide(1 / gainAt(current, current->frequency, sampleRate), frames);
+    }
+    const double gain = gainAt(next, next->frequency, sampleRate);
+    if (!stage->hasCurrent) {
+        // Even decibels. A band that leaves one stage and enters another then keeps its gain.
+        return makeGlide(gain, frames);
+    }
+    // Even amplitude would raise a tone halfway between a cut and a boost, by several decibels
+    // with many bands. Even decibels would lower it, because the two filters shift the tone in
+    // opposite directions. The square root is between both and stays closest to the ends.
+    return makeGlide(sqrt(gain / gainAt(current, next->frequency, sampleRate)), frames);
 }
 
 static double advanceGlide(Glide *glide) {
@@ -578,33 +604,30 @@ static void takeProgram(RAProcessor *processor) {
     bool inputChanges = false;
     for (uint32_t index = 0; index < merged->count; index++) {
         const Stage *stage = &merged->stages[index];
-        if (stage->hasNext) {
-            const double time
-                = kSettledTimeConstants * timeConstant(&stage->next.filter, processor->sampleRate);
-            if (!stage->isShared) {
-                warmUp = fmax(warmUp, time);
-            }
-            // The change moves the input of this filter, so it needs time to follow.
-            following += inputChanges ? time : 0;
+        double time = 0;
+        if (stage->hasCurrent) {
+            time = followingTime(&stage->current.filter, processor->sampleRate);
         }
+        if (stage->hasNext && !stage->isShared) {
+            warmUp = fmax(warmUp, warmUpTime(&stage->next.filter, processor->sampleRate));
+            time = fmax(time, followingTime(&stage->next.filter, processor->sampleRate));
+        }
+        // The change moves the input of this stage, so it needs time to follow.
+        following += inputChanges ? time : 0;
         inputChanges |= !stage->isShared;
     }
     const double shortest
         = processor->nextLevel == processor->level ? kChangeSeconds : kLevelChangeSeconds;
     const double seconds = fmin(kLongestChangeSeconds, fmax(shortest, following));
     processor->changeLength = framesIn(seconds, processor->sampleRate);
-    const double ratio = processor->level / processor->nextLevel;
-    processor->levelSteps = (uint32_t)fmax(1, ceil(fabs(log(ratio)) / log(kHighestGain)));
-    processor->levelStep = pow(ratio, 1.0 / processor->levelSteps);
-    processor->levelGlide = glideBetween(1, processor->levelStep, processor->changeLength);
+    // The quotient of two valid levels can overflow, but not the difference of their logarithms.
+    const double change = log(processor->level) - log(processor->nextLevel);
+    processor->levelSteps = (uint32_t)fmax(1, ceil(fabs(change) / log(kHighestGain)));
+    processor->levelStep = exp(change / processor->levelSteps);
+    processor->levelGlide = makeGlide(processor->levelStep, processor->changeLength);
     for (uint32_t index = 0; index < merged->count; index++) {
         Stage *stage = &merged->stages[index];
-        const RAFilter *current = &stage->current.filter, *next = &stage->next.filter;
-        const double frequency = stage->hasNext ? next->frequency : current->frequency;
-        stage->glide = glideBetween(
-            stage->hasCurrent ? gainAt(current, frequency, processor->sampleRate) : 1,
-            stage->hasNext ? gainAt(next, frequency, processor->sampleRate) : 1,
-            processor->changeLength);
+        stage->glide = glideForStage(stage, processor->sampleRate, processor->changeLength);
     }
     startPhase(processor, PhasePreparing,
                framesIn(warmUp, processor->sampleRate));

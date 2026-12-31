@@ -200,7 +200,7 @@ final class RealtimeAudioTests: XCTestCase {
         // The level falls by 144 dB to make room for the boosts, so it must move with them.
         try assertChange(
             "strong", from: [], to: Array(repeating: (1000, 24, 1), count: 6), tone: 1000,
-            drop: 1, rise: 2.5
+            drop: 1.5, rise: 0.1
         )
         // The boost stays. Running it twice for a moment would be heard.
         try assertChange(
@@ -210,11 +210,38 @@ final class RealtimeAudioTests: XCTestCase {
         // The narrow filters need time to follow the change of the filter before them.
         try assertChange(
             "new and slow", from: [(80, 12, 1)], to: [(100, 12, 10)], tone: 100,
-            drop: 0.1, rise: 2.5
+            drop: 0.1, rise: 1.5
         )
         try assertChange(
             "kept and slow", from: [(50, -12, 0.1), (100, 12, 20)],
             to: [(50, -6, 0.1), (100, 12, 20)], tone: 100, drop: 1, rise: 0.1
+        )
+        // A cut lets the sound back as slowly as the opposite boost settles.
+        try assertChange(
+            "kept cut", from: [(100, -18, 10)], to: [(80, 12, 1), (100, -18, 10)], tone: 100,
+            drop: 0.1, rise: 1
+        )
+        try assertChange(
+            "removed cut", from: [(80, 9, 1), (100, -18, 10)], to: [(80, -9, 1)], tone: 100,
+            drop: 1.5, rise: 0.1
+        )
+    }
+
+    /// Changing one slider must not move the other bands, or one of them would run twice.
+    func testChangingOneBandLeavesTheOthersAlone() throws {
+        let cuts: Bands = [63, 125, 250, 500].map { ($0, -12, 2) }
+        try assertChange(
+            "cuts", from: [(31, -12, 2)] + cuts + [(1000, 20, 2)],
+            to: [(31, -12.1, 2)] + cuts + [(1000, 20, 2)], tone: 1000, drop: 0.1, rise: 0.1
+        )
+        try assertChange(
+            "boosts", from: [(100, 24, 1), (200, 24, 1), (300, 24, 1), (1000, -12, 1)],
+            to: [(100, 24, 1), (200, 10, 1), (300, 24, 1), (1000, -12, 1)], tone: 300,
+            drop: 0.1, rise: 0.1
+        )
+        try assertChange(
+            "flat band between", from: [(99, 18, 2), (100, 0, 1)],
+            to: [(100, 0, 1), (101, 18, 2)], tone: 100, drop: 0.2, rise: 0.1
         )
     }
 
@@ -377,6 +404,17 @@ final class RealtimeAudioTests: XCTestCase {
         }
     }
 
+    /// The quotient of these levels is infinite.
+    func testAcceptsTheLowestLevel() throws {
+        let harness = try ProcessorHarness(.flat())
+        harness.start()
+        XCTAssertEqual(harness.set(.flat(level: .leastNonzeroMagnitude)), 2)
+        let constant = [Float](repeating: 0.5, count: 48_000)
+        XCTAssertEqual(harness.play(constant).last, 0)
+        XCTAssertEqual(harness.set(.flat()), 3)
+        XCTAssertEqual(harness.play(constant).last ?? 0, 0.5, accuracy: 1e-6)
+    }
+
     func testRejectsInvalidPrograms() throws {
         let harness = try ProcessorHarness(.flat())
         var unstable = RAProgram.flat()
@@ -385,7 +423,9 @@ final class RealtimeAudioTests: XCTestCase {
         var infinite = unstable
         infinite.filters.0 = RAFilter(b0: .infinity, b1: 0, b2: 0, a1: 0, a2: 0, frequency: 1000)
         var huge = unstable
-        huge.filters.0 = RAFilter(b0: .greatestFiniteMagnitude, b1: 0, b2: 0, a1: 0, a2: 0, frequency: 1000)
+        huge.filters.0 = RAFilter(
+            b0: .greatestFiniteMagnitude, b1: 0, b2: 0, a1: 0, a2: 0, frequency: 1000
+        )
         var tooLong = RAProgram.flat()
         tooLong.filterCount = UInt32(RA_MAXIMUM_FILTERS) + 1
         let invalid = [
