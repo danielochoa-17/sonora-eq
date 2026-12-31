@@ -11,21 +11,31 @@ public enum StreamLayoutError: Error, Equatable, Sendable {
 public struct StreamLayout: Equatable, Sendable {
     /// Input streams that belong to the physical device, not to the tap.
     public let deviceInputStreams: Int
+    /// Whether the aggregate device accepted zero input channels for the physical device.
+    public let deviceInputsDisabled: Bool
     public let inputChannels: [Int]
     public let outputChannels: [Int]
 
-    public init(deviceInputStreams: Int, inputChannels: [Int], outputChannels: [Int]) {
+    public init(
+        deviceInputStreams: Int,
+        deviceInputsDisabled: Bool,
+        inputChannels: [Int],
+        outputChannels: [Int]
+    ) {
         self.deviceInputStreams = deviceInputStreams
+        self.deviceInputsDisabled = deviceInputsDisabled
         self.inputChannels = inputChannels
         self.outputChannels = outputChannels
     }
 
     /// - Throws: `StreamLayoutError` unless the stereo tap and output are unambiguous.
     public func route() throws -> SRRoute {
-        guard deviceInputStreams == 0 else {
+        guard deviceInputStreams == 0 || deviceInputsDisabled else {
             throw StreamLayoutError.ambiguousInput(deviceInputStreams: deviceInputStreams)
         }
-        guard inputChannels == [2] || inputChannels == [1, 1],
+        // Next to a microphone, one of two mono buffers could be the microphone.
+        let allowsMonoPair = deviceInputStreams == 0
+        guard inputChannels == [2] || (allowsMonoPair && inputChannels == [1, 1]),
               let input = Self.firstPair(in: inputChannels) else {
             throw StreamLayoutError.unsupportedInput(channelsPerBuffer: inputChannels)
         }

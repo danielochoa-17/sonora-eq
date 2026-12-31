@@ -1,3 +1,5 @@
+import RealtimeCore
+
 /// Evidence that decides whether Sonora captures its own output.
 public struct SelfCaptureCheck: Equatable, Sendable {
     public enum Result: Equatable, Sendable {
@@ -8,7 +10,7 @@ public struct SelfCaptureCheck: Equatable, Sendable {
     }
 
     /// Lowest linear amplitude that counts as captured signal.
-    public static let signalThreshold: Float = 0.0005
+    public static let signalThreshold = SRSignalThreshold
 
     /// Captured peak while another application played a reference sound.
     public let referencePeak: Float

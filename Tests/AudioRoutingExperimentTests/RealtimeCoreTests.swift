@@ -125,6 +125,125 @@ final class RealtimeCoreTests: XCTestCase {
         XCTAssertEqual(stats.frames, 9)
     }
 
+    func testRecordsFirstSignalAndFirstOutputOnce() throws {
+        let harness = try Harness(Self.interleaved)
+        let block = [Buffer(2, stereo)]
+        XCTAssertEqual(SRCoreReadStats(harness.core).firstCallbackTicks, 0)
+        _ = harness.process(input: [.init(2, silence(6))])
+        let quiet = SRCoreReadStats(harness.core)
+        XCTAssertGreaterThan(quiet.firstCallbackTicks, 0)
+        XCTAssertEqual(quiet.firstSignalTicks, 0)
+
+        _ = harness.process(input: block)
+        let signal = SRCoreReadStats(harness.core)
+        XCTAssertGreaterThan(signal.firstSignalTicks, 0)
+        XCTAssertEqual(signal.firstOutputTicks, 0)
+
+        SRCoreSetMode(harness.core, .play, 1)
+        _ = harness.process(input: block)
+        _ = harness.process(input: block)
+        let output = SRCoreReadStats(harness.core)
+        XCTAssertEqual(output.firstCallbackTicks, quiet.firstCallbackTicks)
+        XCTAssertEqual(output.firstSignalTicks, signal.firstSignalTicks)
+        XCTAssertGreaterThanOrEqual(output.firstOutputTicks, signal.firstSignalTicks)
+        _ = harness.process(input: block)
+        XCTAssertEqual(
+            SRCoreReadStats(harness.core).firstOutputTicks, output.firstOutputTicks
+        )
+    }
+
+    func testMuterStopsCountingAfterItsMaximumAge() {
+        XCTAssertTrue(SRMuterIsRunning(100, 110, 10))
+        XCTAssertFalse(SRMuterIsRunning(100, 111, 10))
+        XCTAssertTrue(SRMuterIsRunning(100, 90, 10), "Its thread can read a later time")
+        XCTAssertFalse(SRMuterIsRunning(0, 5, 10), "It never ran")
+        XCTAssertFalse(SRMuterIsRunning(100, 100, 0))
+    }
+
+    func testPlaybackDoesNotResumeAfterLosingTheMuter() throws {
+        let block = [Buffer(2, stereo)]
+        let player = try Harness(Self.interleaved)
+        let muter = try Harness(Self.interleaved)
+        SRCoreRequireMuter(player.core, muter.core, 10, 10)
+        _ = muter.process(input: block)
+        SRCoreSetMode(player.core, .play, 1)
+        _ = player.process(input: block)
+        XCTAssertGreaterThan(SRCoreTakePeaks(player.core).output, 0)
+        XCTAssertFalse(SRCoreMuterLost(player.core))
+
+        SRCoreRequireMuter(player.core, muter.core, 0, 10)
+        _ = player.process(input: block)
+        XCTAssertEqual(SRCoreTakePeaks(player.core).output, 0)
+        XCTAssertTrue(SRCoreMuterLost(player.core))
+
+        SRCoreRequireMuter(player.core, muter.core, 10, 10)
+        _ = muter.process(input: block)
+        _ = player.process(input: block)
+        XCTAssertEqual(SRCoreTakePeaks(player.core).output, 0)
+    }
+
+    func testStaysSilentWithoutAUsableMuter() throws {
+        let block = [Buffer(2, stereo)]
+        for age in [0, -1, Double.nan] {
+            let player = try Harness(Self.interleaved)
+            let muter = try Harness(Self.interleaved)
+            _ = muter.process(input: block)
+            SRCoreRequireMuter(player.core, muter.core, age, 10)
+            SRCoreSetMode(player.core, .play, 1)
+            _ = player.process(input: block)
+            XCTAssertEqual(SRCoreTakePeaks(player.core).output, 0)
+        }
+        // This muter never ran.
+        let player = try Harness(Self.interleaved)
+        let muter = try Harness(Self.interleaved)
+        SRCoreRequireMuter(player.core, muter.core, 10, 10)
+        SRCoreSetMode(player.core, .play, 1)
+        _ = player.process(input: block)
+        XCTAssertEqual(SRCoreTakePeaks(player.core).output, 0)
+    }
+
+    func testPlaysBeforeTheMuterHasSignalOnlyWithinTheLimit() throws {
+        for (limit, isAudible) in [(10.0, true), (0, false)] {
+            let player = try Harness(Self.interleaved)
+            let muter = try Harness(Self.interleaved)
+            _ = muter.process(input: [Buffer(2, silence(6))])
+            SRCoreRequireMuter(player.core, muter.core, 10, limit)
+            SRCoreSetMode(player.core, .play, 1)
+            _ = player.process(input: [Buffer(2, stereo)])
+            XCTAssertEqual(SRCoreTakePeaks(player.core).output > 0, isAudible)
+            XCTAssertEqual(SRCoreMuterLost(player.core), !isAudible)
+
+            // Late signal must not restart playback.
+            _ = muter.process(input: [Buffer(2, stereo)])
+            _ = player.process(input: [Buffer(2, stereo)])
+            XCTAssertEqual(SRCoreTakePeaks(player.core).output > 0, isAudible)
+        }
+    }
+
+    func testSignalAfterTheLimitDoesNotAllowPlayback() throws {
+        let player = try Harness(Self.interleaved)
+        let muter = try Harness(Self.interleaved)
+        _ = muter.process(input: [Buffer(2, silence(6))])
+        _ = muter.process(input: [Buffer(2, stereo)])
+        XCTAssertGreaterThan(SRCoreReadStats(muter.core).firstSignalTicks, 0)
+        SRCoreRequireMuter(player.core, muter.core, 10, 0)
+        SRCoreSetMode(player.core, .play, 1)
+        _ = player.process(input: [Buffer(2, stereo)])
+        XCTAssertEqual(SRCoreTakePeaks(player.core).output, 0)
+        XCTAssertTrue(SRCoreMuterLost(player.core))
+    }
+
+    func testLayoutFaultInTheMuterStopsPlayback() throws {
+        let player = try Harness(Self.interleaved)
+        let muter = try Harness(Self.interleaved)
+        _ = muter.process(input: [])
+        XCTAssertTrue(SRCoreStopRequested(muter.core))
+        SRCoreRequireMuter(player.core, muter.core, 10, 10)
+        SRCoreSetMode(player.core, .play, 1)
+        _ = player.process(input: [Buffer(2, stereo)])
+        XCTAssertEqual(SRCoreTakePeaks(player.core).output, 0)
+    }
+
     func testMissingTimestampsCountAsGaps() throws {
         let harness = try Harness(Self.interleaved)
         _ = harness.process(input: [.init(2, stereo)], inputTime: nil)

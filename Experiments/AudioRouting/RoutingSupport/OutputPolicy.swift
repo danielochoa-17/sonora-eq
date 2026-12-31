@@ -1,5 +1,10 @@
-/// What Core Audio reports about an output device.
-public struct OutputDevice: Equatable, Sendable {
+/// What Core Audio reports about a device.
+public struct AudioDevice: Equatable, Sendable {
+    /// Starts the UID of every aggregate device that the experiment creates.
+    public static let experimentUIDPrefix = "sonora.experiment."
+    /// Plug-ins whose devices look like hardware but are virtual.
+    private static let virtualDeviceOwners: Set = ["com.bitgapp.eqmac.driver"]
+
     public enum Kind: Equatable, Sendable {
         case hardware, virtual, aggregate
     }
@@ -17,6 +22,13 @@ public struct OutputDevice: Equatable, Sendable {
         self.kind = kind
         self.owner = owner
     }
+
+    /// An aggregate device is not virtual, because it can contain a microphone.
+    var isVirtual: Bool {
+        kind == .virtual || owner.map(Self.virtualDeviceOwners.contains) ?? false
+    }
+
+    public var isFromExperiment: Bool { uid.hasPrefix(Self.experimentUIDPrefix) }
 }
 
 public enum OutputPolicyError: Error, Equatable, Sendable {
@@ -46,8 +58,6 @@ extension OutputPolicyError: CustomStringConvertible {
 /// Decides whether a run may send audio to a device.
 public struct OutputPolicy: Equatable, Sendable {
     private static let trustedOwnerPrefix = "com.apple."
-    /// Plug-ins whose devices look like hardware but are virtual. Confirmation cannot allow them.
-    private static let virtualDeviceOwners: Set = ["com.bitgapp.eqmac.driver"]
 
     public let targetUID: String
     public let confirmedPhysicalUID: String?
@@ -60,16 +70,24 @@ public struct OutputPolicy: Equatable, Sendable {
         self.allowsCoexistence = allowsCoexistence
     }
 
+    /// The same rules for another target, to follow the default output.
+    public func following(_ uid: String) -> OutputPolicy {
+        OutputPolicy(
+            targetUID: uid, confirmedPhysicalUID: confirmedPhysicalUID,
+            allowsCoexistence: allowsCoexistence
+        )
+    }
+
     /// - Throws: `OutputPolicyError`.
     public func approvedTarget(
-        among devices: [OutputDevice],
+        among devices: [AudioDevice],
         defaultUID: String
-    ) throws -> OutputDevice {
+    ) throws -> AudioDevice {
         guard let target = devices.first(where: { $0.uid == targetUID }) else {
             throw OutputPolicyError.targetNotFound(uid: targetUID)
         }
-        let isKnownVirtual = target.owner.map(Self.virtualDeviceOwners.contains) ?? false
-        guard target.kind == .hardware, !isKnownVirtual else {
+        // Confirmation cannot allow a virtual device.
+        guard target.kind == .hardware, !target.isVirtual else {
             throw OutputPolicyError.notPhysical(name: target.name)
         }
         let hasTrustedOwner = target.owner?.hasPrefix(Self.trustedOwnerPrefix) ?? false

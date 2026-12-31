@@ -39,6 +39,98 @@ final class ExperimentCommandTests: XCTestCase {
         assertRejected(["play"], .unknownArgument("play"))
     }
 
+    func testReadsProofPrograms() throws {
+        XCTAssertEqual(
+            try runOptions("--output", "pods", "--unmuted").program,
+            .unmuted(checksPermission: false)
+        )
+        XCTAssertEqual(
+            try runOptions("--output", "pods", "--check-permission", "--unmuted").program,
+            .unmuted(checksPermission: true)
+        )
+        XCTAssertEqual(
+            try runOptions("--output", "pods", "--confirm-then-mute").program, .confirmThenMute
+        )
+        XCTAssertEqual(try runOptions("--output", "pods", "--live-mute").program, .liveMute)
+        XCTAssertEqual(
+            try runOptions("--output", "pods", "--second-tap").program, .secondTap(playingAfter: nil)
+        )
+        XCTAssertEqual(
+            try runOptions("--output", "pods", "--play", "--second-tap").program,
+            .secondTap(playingAfter: .firstSignal)
+        )
+        XCTAssertEqual(
+            try runOptions("--output", "pods", "--second-tap", "--play-early").program,
+            .secondTap(playingAfter: .firstCallback)
+        )
+        XCTAssertEqual(
+            try runOptions("--output", "pods", "--rebuild", "10").program, .rebuild(count: 10)
+        )
+    }
+
+    func testOnlyFirstMilestoneProgramsMuteFromTheStart() {
+        for program in [RunOptions.Program.silent, .selfCapture, .playback] {
+            XCTAssertEqual(program.firstTapMode, .mutedWhenTapped)
+        }
+        let confirming: [RunOptions.Program] = [
+            .unmuted(checksPermission: false), .unmuted(checksPermission: true),
+            .confirmThenMute, .liveMute, .secondTap(playingAfter: nil), .secondTap(playingAfter: .firstSignal),
+            .rebuild(count: 1),
+        ]
+        for program in confirming {
+            XCTAssertEqual(program.firstTapMode, .unmuted)
+        }
+    }
+
+    func testReadsZeroInputOption() throws {
+        XCTAssertFalse(try runOptions("--output", "pods").disablesDeviceInputs)
+        XCTAssertTrue(try runOptions("--output", "pods", "--zero-input").disablesDeviceInputs)
+    }
+
+    func testRejectsConflictingPrograms() {
+        let run = ["run", "--output", "pods"]
+        assertRejected(
+            run + ["--unmuted", "--playback"], .conflictingOption("--playback")
+        )
+        assertRejected(
+            run + ["--playback", "--live-mute"], .conflictingOption("--live-mute")
+        )
+        let programs = [
+            ["--confirm-then-mute"], ["--live-mute"], ["--second-tap"], ["--rebuild", "2"],
+        ]
+        for program in programs {
+            for option in ["--coexistence", "--simulate-hang"] {
+                assertRejected(run + program + [option], .conflictingOption(option))
+            }
+        }
+        assertRejected(
+            run + ["--check-permission"],
+            .missingRequirement(option: "--check-permission", needs: "--unmuted")
+        )
+        assertRejected(
+            run + ["--live-mute", "--play"],
+            .missingRequirement(option: "--play", needs: "--second-tap")
+        )
+        assertRejected(
+            run + ["--second-tap", "--play", "--play-early"], .conflictingOption("--play-early")
+        )
+    }
+
+    func testRejectsInvalidRebuildCounts() {
+        for text in ["0", "-1", "1.5", "many", "21"] {
+            assertRejected(
+                ["run", "--output", "pods", "--rebuild", text], .invalidCount(text)
+            )
+        }
+        XCTAssertThrowsError(try ExperimentCommand(
+            arguments: ["run", "--output", "pods", "--rebuild", "20", "--seconds", "600"]
+        )) {
+            guard case .runTooLong = $0 as? ExperimentCommandError else {
+                return XCTFail("Unexpected error \($0)")
+            }
+        }
+    }
+
     func testReadsCommandsWithoutOptions() throws {
         XCTAssertEqual(try ExperimentCommand(arguments: ["list"]), .list)
         XCTAssertEqual(try ExperimentCommand(arguments: ["snapshot"]), .snapshot)
@@ -63,14 +155,14 @@ final class ExperimentCommandTests: XCTestCase {
 }
 
 final class OutputPolicyTests: XCTestCase {
-    private let speakers = OutputDevice(
+    private let speakers = AudioDevice(
         uid: "speakers", name: "Speakers", kind: .hardware, owner: "com.apple.audio"
     )
     /// Claims to be hardware, as eqMac's device does.
-    private let equalizer = OutputDevice(
+    private let equalizer = AudioDevice(
         uid: "eq", name: "Equalizer", kind: .hardware, owner: "com.example.driver"
     )
-    private let interface = OutputDevice(
+    private let interface = AudioDevice(
         uid: "usb", name: "Interface", kind: .hardware, owner: nil
     )
 
@@ -94,7 +186,7 @@ final class OutputPolicyTests: XCTestCase {
     }
 
     func testConfirmationCannotApproveEqMac() {
-        let eqMac = OutputDevice(
+        let eqMac = AudioDevice(
             uid: "eqmac", name: "eqMac", kind: .hardware, owner: "com.bitgapp.eqmac.driver"
         )
         for coexistence in [false, true] {
@@ -123,8 +215,8 @@ final class OutputPolicyTests: XCTestCase {
     }
 
     func testConfirmationCannotApproveVirtualOrAggregateDevices() {
-        for kind in [OutputDevice.Kind.virtual, .aggregate] {
-            let device = OutputDevice(uid: "x", name: "X", kind: kind, owner: "com.apple.audio")
+        for kind in [AudioDevice.Kind.virtual, .aggregate] {
+            let device = AudioDevice(uid: "x", name: "X", kind: kind, owner: "com.apple.audio")
             let policy = OutputPolicy(
                 targetUID: "x", confirmedPhysicalUID: "x", allowsCoexistence: false
             )
@@ -132,6 +224,27 @@ final class OutputPolicyTests: XCTestCase {
                 XCTAssertEqual($0 as? OutputPolicyError, .notPhysical(name: "X"))
             }
         }
+    }
+
+    func testFollowingAnotherDefaultKeepsTheOtherRules() throws {
+        let policy = OutputPolicy(
+            targetUID: "speakers", confirmedPhysicalUID: nil, allowsCoexistence: false
+        )
+        let devices = [speakers, equalizer]
+        XCTAssertEqual(
+            try policy.following("speakers").approvedTarget(among: devices, defaultUID: "speakers"),
+            speakers
+        )
+        XCTAssertThrowsError(
+            try policy.following("eq").approvedTarget(among: devices, defaultUID: "eq")
+        )
+        let confirmed = OutputPolicy(
+            targetUID: "speakers", confirmedPhysicalUID: "usb", allowsCoexistence: false
+        )
+        XCTAssertEqual(
+            try confirmed.following("usb").approvedTarget(among: [interface], defaultUID: "usb"),
+            interface
+        )
     }
 
     func testRejectsMissingDevice() {
@@ -143,7 +256,7 @@ final class OutputPolicyTests: XCTestCase {
         defaultUID: String,
         confirmed: String? = nil,
         coexistence: Bool = false
-    ) throws -> OutputDevice {
+    ) throws -> AudioDevice {
         try OutputPolicy(
             targetUID: uid, confirmedPhysicalUID: confirmed, allowsCoexistence: coexistence
         ).approvedTarget(among: [speakers, equalizer, interface], defaultUID: defaultUID)

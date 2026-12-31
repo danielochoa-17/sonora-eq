@@ -45,6 +45,12 @@ typedef struct {
     uint64_t overloads;
     uint64_t totalProcessingTicks;
     uint64_t maxProcessingTicks;
+    /// Host time at the start of the first callback, or 0.
+    uint64_t firstCallbackTicks;
+    /// Host time at the start of the callback that first captured signal, or 0.
+    uint64_t firstSignalTicks;
+    /// Host time just after the first nonzero sample was written, or 0.
+    uint64_t firstOutputTicks;
     uint32_t minFramesPerCallback;
     uint32_t maxFramesPerCallback;
 } SRStats;
@@ -61,6 +67,8 @@ typedef struct SRCore SRCore;
 
 /// Linear amplitude of the emitted marker tone.
 extern const float SRMarkerAmplitude;
+/// Lowest linear amplitude that counts as captured signal.
+extern const float SRSignalThreshold;
 
 /// Returns NULL if the sample rate is unusable or memory is unavailable. Starts silent.
 SRCore *_Nullable SRCoreCreate(double sampleRate, SRRoute route);
@@ -69,6 +77,18 @@ void SRCoreDestroy(SRCore *core);
 
 /// Gain is clamped to 0...1, so the experiment can never raise the level.
 void SRCoreSetMode(SRCore *core, SRMode mode, float gain);
+/// Lets `core` play captured audio only while `muter` keeps running. Call before playing.
+///
+/// `core` stays silent from then on if the last callback of `muter` is older than `maximumAge`
+/// seconds, if it captured no signal within `signalLimit` seconds of its first callback, or if it
+/// had a layout fault. `muter` must live as long as `core`.
+void SRCoreRequireMuter(SRCore *core, const SRCore *muter, double maximumAge, double signalLimit);
+/// Whether a muter that last ran at host time `last` still counts as running at `now`.
+/// `maximumAge` is in host time units. At 0, or if it never ran, it does not.
+bool SRMuterIsRunning(uint64_t last, uint64_t now, uint64_t maximumAge);
+/// Whether `core` went silent because its muter stopped.
+bool SRCoreMuterLost(const SRCore *core);
+
 bool SRCoreStopRequested(const SRCore *core);
 SRStats SRCoreReadStats(const SRCore *core);
 SRPeaks SRCoreTakePeaks(SRCore *core);

@@ -73,6 +73,72 @@ final class SessionDirectorTests: XCTestCase {
         ])
     }
 
+    func testUnmutedRunNeverRequestsPlayback() {
+        var session = Simulation(.unmuted(checksPermission: false), seconds: 2)
+        XCTAssertEqual(session.run { _, _ in reference }, .completed)
+        XCTAssertEqual(session.played, [.silent])
+    }
+
+    func testConfirmationNeedsOneSecondOfSignal() {
+        let programs: [RunOptions.Program] = [
+            .confirmThenMute, .liveMute, .secondTap(playingAfter: .firstSignal), .rebuild(count: 2),
+        ]
+        for program in programs {
+            var session = Simulation(program, seconds: 10)
+            XCTAssertEqual(session.run { _, _ in reference }, .completed)
+            XCTAssertEqual(session.time, 1.1, accuracy: 0.11)
+            XCTAssertEqual(session.played, [.silent])
+        }
+    }
+
+    func testInterruptedCaptureDoesNotConfirm() {
+        let broken = Levels(input: 0.1, output: 0, markerInInput: 0, isContinuous: false)
+        var session = Simulation(.confirmThenMute, seconds: 10)
+        guard case .inconclusive = session.run({ _, _ in broken }) else {
+            return XCTFail("Expected inconclusive")
+        }
+    }
+
+    func testBadStreakEndsOnlyAfterFiveInARow() {
+        var streak = BadStreak()
+        for _ in 0..<3 {
+            for _ in 0..<4 { XCTAssertFalse(streak.add(isGood: false)) }
+            XCTAssertFalse(streak.add(isGood: true))
+        }
+        for _ in 0..<4 { XCTAssertFalse(streak.add(isGood: false)) }
+        XCTAssertTrue(streak.add(isGood: false))
+    }
+
+    func testShortSoundDoesNotConfirm() {
+        var session = Simulation(.confirmThenMute, seconds: 10)
+        var updates = 0
+        let ending = session.run { _, _ in
+            updates += 1
+            return updates % 8 == 0 ? quiet : reference
+        }
+        guard case .inconclusive = ending else { return XCTFail("Expected inconclusive") }
+        XCTAssertEqual(session.played, [.silent])
+    }
+
+    func testBoundedPlaybackCannotGrowIfSonoraCapturesItself() {
+        var session = Simulation(.boundedPlayback(seconds: 3))
+        XCTAssertEqual(session.run { _, _ in reference }, .completed)
+        XCTAssertEqual(session.time, 3, accuracy: 0.11)
+        XCTAssertEqual(session.played, [.silent, .captured(gain: SessionDirector.boundedGain)])
+        // Worst case: every pass is captured again. The sum must not exceed the original.
+        let gain = SessionDirector.boundedGain
+        XCTAssertLessThanOrEqual(gain / (1 - gain), 1)
+    }
+
+    func testUnmutedTapAllowsOnlySilence() {
+        for playback in [SessionDirector.Playback.marker, .captured(gain: 0.1)] {
+            XCTAssertFalse(TapMode.unmuted.allows(playback))
+            XCTAssertTrue(TapMode.mutedWhenTapped.allows(playback))
+            XCTAssertTrue(TapMode.unmuted.allows(playback, isMutedElsewhere: true))
+        }
+        XCTAssertTrue(TapMode.unmuted.allows(.silent))
+    }
+
     func testMissingOrEndlessReferenceIsInconclusive() {
         for levels in [quiet, reference] {
             var session = Simulation(.playback, seconds: 10)
@@ -174,6 +240,40 @@ final class SessionSupportTests: XCTestCase {
         XCTAssertEqual(separate.outputRight.channel, 0)
     }
 
+    func testDisabledInputsNeedTheExpectedOutput() {
+        func composition(_ outputs: [[String: Any]]) -> [String: Any] {
+            [kAudioAggregateDeviceSubDeviceListKey: outputs]
+        }
+        func isAccepted(_ outputs: [[String: Any]]) -> Bool {
+            AggregateComposition.disablesInputs(composition(outputs), outputUID: "pods")
+        }
+        func output(_ uid: String, _ channels: Int) -> [String: Any] {
+            [kAudioSubDeviceUIDKey: uid, kAudioSubDeviceInputChannelsKey: channels]
+        }
+        XCTAssertTrue(isAccepted([output("pods", 0)]))
+        XCTAssertFalse(isAccepted([output("pods", 1)]))
+        XCTAssertFalse(isAccepted([output("other", 0)]))
+        XCTAssertFalse(isAccepted([output("pods", 0), output("other", 0)]))
+        XCTAssertFalse(isAccepted([[kAudioSubDeviceUIDKey: "pods"]]))
+        XCTAssertFalse(AggregateComposition.disablesInputs([:], outputUID: "pods"))
+    }
+
+    func testDeviceInputsAreAcceptedOnlyWhenDisabledAndAbsent() throws {
+        let route = try layout(deviceInputs: 1, disabled: true, input: [2], output: [2]).route()
+        XCTAssertEqual(route.inputBufferCount, 1)
+        assertRejected(
+            layout(deviceInputs: 1, input: [2], output: [2]),
+            .ambiguousInput(deviceInputStreams: 1)
+        )
+        // Two mono buffers could be a microphone and half of something else.
+        for input in [[1, 2], [2, 1], [1, 1], [1], []] {
+            assertRejected(
+                layout(deviceInputs: 1, disabled: true, input: input, output: [2]),
+                .unsupportedInput(channelsPerBuffer: input)
+            )
+        }
+    }
+
     func testLayoutRejectsMicrophonesAndUnsupportedStreams() {
         assertRejected(
             layout(deviceInputs: 1, input: [1, 2], output: [2]),
@@ -186,8 +286,16 @@ final class SessionSupportTests: XCTestCase {
         assertRejected(layout(input: [2], output: []), .unsupportedOutput(channelsPerBuffer: []))
     }
 
-    private func layout(deviceInputs: Int = 0, input: [Int], output: [Int]) -> StreamLayout {
-        StreamLayout(deviceInputStreams: deviceInputs, inputChannels: input, outputChannels: output)
+    private func layout(
+        deviceInputs: Int = 0,
+        disabled: Bool = false,
+        input: [Int],
+        output: [Int]
+    ) -> StreamLayout {
+        StreamLayout(
+            deviceInputStreams: deviceInputs, deviceInputsDisabled: disabled,
+            inputChannels: input, outputChannels: output
+        )
     }
 
     private func assertRejected(
@@ -215,9 +323,13 @@ private struct Simulation {
     private(set) var time = 0.0
 
     init(_ program: RunOptions.Program, seconds: Double, isCoexisting: Bool = false) {
-        director = SessionDirector(
+        self.init(SessionDirector(
             program: program, seconds: seconds, isCoexisting: isCoexisting
-        )
+        ))
+    }
+
+    init(_ director: SessionDirector) {
+        self.director = director
     }
 
     /// Returns nil if the director exceeds any allowed duration.
@@ -235,5 +347,34 @@ private struct Simulation {
             }
         }
         return nil
+    }
+}
+
+final class SustainedCaptureTests: XCTestCase {
+    func testOneReadingWithSoundIsNotEnough() {
+        var capture = SustainedCapture()
+        XCTAssertFalse(capture.isCapturing)
+        XCTAssertFalse(capture.add(input: 0.5, isContinuous: true))
+        for _ in 0..<4 { XCTAssertFalse(capture.add(input: 0, isContinuous: true)) }
+        XCTAssertFalse(capture.isCapturing)
+        XCTAssertTrue(capture.add(input: 0, isContinuous: true))
+    }
+
+    func testShortPauseIsAccepted() {
+        var capture = SustainedCapture()
+        for input: Float in [0.5, 0, 0, 0.5] {
+            XCTAssertFalse(capture.add(input: input, isContinuous: true))
+        }
+        XCTAssertTrue(capture.isCapturing)
+        XCTAssertEqual(capture.readings, 4)
+        XCTAssertEqual(capture.readingsWithSignal, 2)
+    }
+
+    func testStalledOrInvalidCaptureIsAGap() {
+        for (input, isContinuous) in [(Float(0.5), false), (.nan, true)] {
+            var capture = SustainedCapture()
+            for _ in 0..<4 { XCTAssertFalse(capture.add(input: input, isContinuous: isContinuous)) }
+            XCTAssertTrue(capture.add(input: input, isContinuous: isContinuous))
+        }
     }
 }
