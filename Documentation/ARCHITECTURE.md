@@ -9,12 +9,14 @@ Sources live in `Packages/<Module>` and tests in `Tests/<Module>Tests`.
 | --- | --- | --- |
 | `SharedModels` | Validated equalizer band and preset values | none |
 | `SonoraDSP` | Parameter math, filter coefficients and headroom for a preset | `SharedModels` |
+| `RealtimeAudio` | C audio callback: filters, crossfade, fades and limiter. It opens no device | none |
 | `PresetManager` | Versioned JSON encoding and decoding of presets | `SharedModels` |
 
 ```mermaid
 graph TD
     PresetManager --> SharedModels
     SonoraDSP --> SharedModels
+    RealtimeAudio
 ```
 
 ## Dependency direction
@@ -29,7 +31,6 @@ These do not exist yet. Each one is created when its first real code is written.
 
 | Module | Intended responsibility |
 | --- | --- |
-| `RealtimeAudio` | C audio callback: filters, crossfade and limiter |
 | `AudioRouting` | Output devices, process taps and audio sessions |
 | `AudioEngine` | States, recovery, and the link between routing and DSP |
 | `AudioMonitoring` | Levels and engine health |
