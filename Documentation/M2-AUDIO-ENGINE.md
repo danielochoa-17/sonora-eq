@@ -18,8 +18,8 @@ defines each case.
 
 | Item | Value |
 | --- | --- |
-| Date | 2026-12-30 |
-| Commit | `7cd7b0e`. The second-tap runs used `4dbc1f7`, and `aa22f8e` to play sooner |
+| Dates | 2026-12-30 and 2026-12-31 |
+| Commit | `7cd7b0e`. The second-tap runs used `4dbc1f7`, `aa22f8e` to play sooner, and `8c63b8b` for the last forced kill |
 | Mac and system | Apple M3, macOS 27.2.1, SDK 27.0 |
 | Outputs | AirPods, built-in speakers and wired headphones, 48 kHz, stereo |
 | Other equalizers | eqMac application closed. Its driver was installed |
@@ -53,13 +53,15 @@ Every run used the AirPods.
 | In silence | The first session captured sound in 40 of 40 readings while the second one muted. No discontinuities | Completely silent | Passed |
 | Play after the second tap captures sound | First output after 225 ms. Sound in 49 of 49 readings. No discontinuities | A gap similar to P4 | Passed, no improvement |
 | Play after its first callback | First output after 76 ms. Sound in 49 of 49 readings. No discontinuities | Better, without echo | Passed |
-| Forced kill, playing after the first callback | First output after 59 ms. Sound stopped arriving after about 1 s, so the run ended by itself before the kill | | Inconclusive |
+| Forced kill, first attempt | First output after 59 ms. Sound stopped arriving after about 1 s, so the run ended by itself before the kill | | Inconclusive |
+| Forced kill, playing after the first callback | SIGKILL about 5 s into playback. No process left, settings unchanged | The original returned at once | Passed |
 
 Times start at the second device. Its first callback came after 38 to 54 ms, and captured sound
 after 198 to 214 ms. Playing sooner is shorter than P4, which took 204 ms.
 
 macOS does not report when the original goes silent. The owner heard no echo in one run, so an
-overlap is still possible on other outputs. A forced kill with two taps is **not verified**.
+overlap is still possible on other outputs. The second tap was not tried on speakers or wired
+headphones.
 
 ### Silent interval by output
 
