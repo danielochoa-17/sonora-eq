@@ -54,22 +54,23 @@ typedef struct {
 
 /// The peaking filter of the W3C Audio EQ Cookbook.
 ///
-/// A change moves its gain in even steps of decibels, and its width in even ratios. A band that
-/// appears starts at 0 dB, where the filter returns its input exactly, and one that leaves ends
-/// there. So nothing has to be mixed, and no tone can be cancelled on the way.
+/// A change moves its gain in even steps of decibels. A band that appears starts at 0 dB, where the
+/// filter returns its input exactly, and one that leaves ends there. So nothing has to be mixed,
+/// and no tone can be cancelled on the way.
 typedef struct {
     RABand band;
     double cosine, alpha;
     /// The cookbook's A, the square root of the linear gain, and its inverse.
     double root, inverseRoot;
     /// What a frame of the change multiplies them by.
-    double rootFactor, inverseRootFactor, alphaFactor;
+    double rootFactor, inverseRootFactor;
     /// Gain after the change, in decibels.
     double nextGain;
-    double nextQ, nextAlpha;
     double b0, b1, b2, a1, a2;
     FilterMemory memory[kChannels];
     bool isLeaving;
+    /// Its gain reached 0 dB, so it only holds a remainder of earlier sound.
+    bool hasLeft;
 } Stage;
 
 typedef struct {
@@ -205,10 +206,8 @@ static void updateCoefficients(Stage *stage) {
     stage->a2 = (1 - narrow) * scale;
 }
 
-static void setShape(Stage *stage, double gain, double q, double alpha) {
+static void setGain(Stage *stage, double gain) {
     stage->band.gain = gain;
-    stage->band.q = q;
-    stage->alpha = alpha;
     stage->root = pow(10, gain / 40);
     stage->inverseRoot = 1 / stage->root;
     updateCoefficients(stage);
@@ -220,9 +219,8 @@ static void initializeStage(Stage *stage, const RABand *band, double gain, doubl
     stage->band = *band;
     stage->cosine = cos(angle);
     stage->nextGain = band->gain;
-    stage->nextQ = band->q;
-    stage->nextAlpha = sin(angle) / (2 * band->q);
-    setShape(stage, gain, stage->nextQ, stage->nextAlpha);
+    stage->alpha = sin(angle) / (2 * band->q);
+    setGain(stage, gain);
 }
 
 RAProcessor *RAProcessorCreate(double sampleRate, RARoute route, const RAProgram *program) {
@@ -474,14 +472,14 @@ static void startPhase(RAProcessor *processor, Phase phase, uint32_t frames) {
 /// opposite boost settles.
 static double timeConstant(const Stage *stage, double sampleRate) {
     const double gain = fmax(fabs(stage->band.gain), fabs(stage->nextGain));
-    return pow(10, gain / 40) / (fmin(stage->alpha, stage->nextAlpha) * sampleRate);
+    return pow(10, gain / 40) / (stage->alpha * sampleRate);
 }
 
 /// Decibels that a filter adds at a frequency. Warping near half the sample rate does not matter
 /// for the length of a change.
-static double responseAt(double frequency, const Stage *stage, double gain, double q) {
+static double responseAt(double frequency, const Stage *stage, double gain) {
     const double ratio = frequency / stage->band.frequency;
-    const double distance = q * (ratio - 1 / ratio);
+    const double distance = stage->band.q * (ratio - 1 / ratio);
     const double power = pow(10, gain / 20);
     return 10 * log10((distance * distance + power) / (distance * distance + 1 / power));
 }
@@ -495,9 +493,8 @@ static double changeSeconds(const Chain *chain, double sampleRate) {
         double moved = 0, lag = 0;
         for (uint32_t index = 0; index < chain->count; index++) {
             const Stage *stage = &chain->stages[index];
-            const double before
-                = responseAt(frequency, stage, stage->band.gain, stage->band.q);
-            const double after = responseAt(frequency, stage, stage->nextGain, stage->nextQ);
+            const double before = responseAt(frequency, stage, stage->band.gain);
+            const double after = responseAt(frequency, stage, stage->nextGain);
             const double highest = fmax(fabs(stage->band.gain), fabs(stage->nextGain));
             // How much of the stage reaches this frequency, from 0 to 1.
             const double share
@@ -510,25 +507,17 @@ static double changeSeconds(const Chain *chain, double sampleRate) {
     return fmin(kLongestChangeSeconds, seconds);
 }
 
-/// The first band from `index` on that continues a current one: with the same frequency and Q, or
-/// else with the same frequency and direction. A boost that turned into a cut while its width moves
-/// would swell beside the center. Returns the count if there is none.
+/// The first band from `index` on with the same frequency and Q, or the count if there is none.
 static uint32_t findBand(const RAProgram *program, uint32_t index, const RABand *band) {
-    uint32_t found = program->bandCount;
-    for (; index < program->bandCount; index++) {
-        if (program->bands[index].frequency == band->frequency) {
-            if (program->bands[index].q == band->q) {
-                return index;
-            }
-            if (found == program->bandCount && program->bands[index].gain * band->gain > 0) {
-                found = index;
-            }
-        }
+    while (index < program->bandCount
+           && (program->bands[index].frequency != band->frequency
+               || program->bands[index].q != band->q)) {
+        index += 1;
     }
-    return found;
+    return index;
 }
 
-/// Builds the chain for a change. Bands with the same frequency continue with a new gain and Q. The
+/// Builds the chain for a change. Bands with the same frequency and Q continue with a new gain. The
 /// current ones keep their order and memory, because moving one would change its input.
 static void mergeChains(const Chain *active, const RAProgram *program, double sampleRate,
                         Chain *merged) {
@@ -537,7 +526,7 @@ static void mergeChains(const Chain *active, const RAProgram *program, double sa
     for (uint32_t old = 0; old < active->count; old++) {
         const Stage *source = &active->stages[old];
         // A band that already left only fades. Bringing it back could displace one that stays.
-        const uint32_t match = source->isLeaving
+        const uint32_t match = source->hasLeft
             ? program->bandCount : findBand(program, index, &source->band);
         const bool stays = match < program->bandCount;
         for (; stays && index < match; index++) {
@@ -549,10 +538,6 @@ static void mergeChains(const Chain *active, const RAProgram *program, double sa
         *stage = *source;
         stage->isLeaving = !stays;
         stage->nextGain = stays ? program->bands[match].gain : 0;
-        if (stays) {
-            stage->nextQ = program->bands[match].q;
-            stage->nextAlpha = stage->alpha * (source->band.q / stage->nextQ);
-        }
         index += stays;
     }
     for (; index < program->bandCount; index++) {
@@ -593,7 +578,6 @@ static void takeProgram(RAProcessor *processor) {
         Stage *stage = &merged->stages[index];
         stage->rootFactor = pow(10, (stage->nextGain - stage->band.gain) / 40 / frames);
         stage->inverseRootFactor = 1 / stage->rootFactor;
-        stage->alphaFactor = pow(stage->nextAlpha / stage->alpha, 1.0 / frames);
     }
     startPhase(processor, PhaseChanging, frames);
 }
@@ -604,8 +588,7 @@ static void advanceChange(RAProcessor *processor) {
     processor->level *= processor->levelFactor;
     for (uint32_t index = 0; index < chain->count; index++) {
         Stage *stage = &chain->stages[index];
-        if (stage->nextGain != stage->band.gain || stage->nextQ != stage->band.q) {
-            stage->alpha *= stage->alphaFactor;
+        if (stage->nextGain != stage->band.gain) {
             stage->root *= stage->rootFactor;
             stage->inverseRoot *= stage->inverseRootFactor;
             updateCoefficients(stage);
@@ -619,21 +602,22 @@ static void finishChange(RAProcessor *processor) {
     processor->level = processor->nextLevel;
     for (uint32_t index = 0; index < chain->count; index++) {
         Stage *stage = &chain->stages[index];
-        setShape(stage, stage->nextGain, stage->nextQ, stage->nextAlpha);
+        setGain(stage, stage->nextGain);
+        stage->hasLeft = stage->isLeaving;
     }
     atomic_store_explicit(&processor->activeProgram, processor->nextNumber, memory_order_release);
     processor->phase = PhaseRemoving;
 }
 
-/// Fades the memory of the bands that leave. At 0 dB it no longer depends on the input.
+/// Fades the memory of the bands that left. At 0 dB it no longer depends on the input.
 ///
 /// - Returns: Whether all of it is inaudible.
-static bool fadeLeavingStages(RAProcessor *processor) {
+static bool fadeRemainders(RAProcessor *processor) {
     Chain *chain = &processor->chains[processor->activeChain];
     bool isInaudible = true;
     for (uint32_t index = 0; index < chain->count; index++) {
         Stage *stage = &chain->stages[index];
-        for (uint32_t channel = 0; stage->isLeaving && channel < kChannels; channel++) {
+        for (uint32_t channel = 0; stage->hasLeft && channel < kChannels; channel++) {
             FilterMemory *memory = &stage->memory[channel];
             memory->first *= processor->removalFade;
             memory->second *= processor->removalFade;
@@ -698,8 +682,9 @@ static void advancePhase(RAProcessor *processor) {
     if (processor->phase == PhaseStable) {
         return;
     }
+    const bool isInaudible = fadeRemainders(processor);
     if (processor->phase == PhaseRemoving) {
-        if (fadeLeavingStages(processor)) {
+        if (isInaudible) {
             removeLeavingStages(processor);
         }
         return;
