@@ -389,7 +389,7 @@ Tests/
 - **Requirements:** R1, R4, AE7
 - **Dependencies:** U2
 - **Files:** `Package.swift`, `Packages/SonoraDSP/`, `Tests/SonoraDSPTests/`, `Documentation/ARCHITECTURE.md`
-- **Approach:** Follow KTD8 and KTD9. `SonoraDSP` gains a dependency on `SharedModels`. The result holds normalized coefficients, the applied preamp and the skipped bands. Search for the combined peak on a logarithmic grid, at every band center and between neighboring centers, then refine each local maximum until the estimated error is below 0.1 dB.
+- **Approach:** Follow KTD8 and KTD9. `SonoraDSP` gains a dependency on `SharedModels`. The result holds normalized coefficients, the applied preamp and the skipped bands. Find the combined peak by splitting frequency intervals until an upper bound of the gain is within 0.05 dB of a gain that was found. Then add 0.001 dB for coefficient rounding.
 - **Execution note:** Write the response tests first, against values computed independently from the published formulas.
 - **Patterns to follow:** Throwing functions and `DSPParameterError` in `Packages/SonoraDSP`.
 - **Test scenarios:**
