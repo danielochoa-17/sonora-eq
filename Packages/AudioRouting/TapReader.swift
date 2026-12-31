@@ -52,10 +52,15 @@ final class TapReader {
             cleanup.add("overload listener") {
                 try hardware.removeOverloadListener(from: device, processor: processor)
             }
-            guard try isCurrent() else { throw Cancellation() }
+            // The snapshot of the caller does not show the streams of the aggregate device.
+            func isUnchanged() throws -> Bool {
+                try isCurrent() && hardware.layout(of: device) == layout
+                    && hardware.sampleRate(of: device) == sampleRate
+            }
+            guard try isUnchanged() else { throw Cancellation() }
             try hardware.start(device, callback: callback)
             cleanup.add("device") { try hardware.stop(device, callback: callback) }
-            guard try isCurrent() else { throw Cancellation() }
+            guard try isUnchanged() else { throw Cancellation() }
 
             self.processor = processor
             self.sampleRate = sampleRate

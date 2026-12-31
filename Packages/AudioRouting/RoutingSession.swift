@@ -20,7 +20,7 @@ public enum SessionOpeningError: Error {
 public final class RoutingSession {
     /// Longest time that Sonora plays after the last callback that mutes the original. It covers
     /// several callbacks at the usual buffer sizes.
-    private static let muterMaximumAge = 0.1
+    static let muterMaximumAge = 0.1
     /// Longest time that Sonora plays before the muting tap captures sound.
     private static let muterSignalLimit = 2.0
     private static let silencePolls = 50
@@ -29,6 +29,7 @@ public final class RoutingSession {
     private let output: AudioDevice
     private let hardware: any SessionHardware
     private let keeper: TapReader
+    private let muterMaximumAge: Double
     private var muter: TapReader?
     private var isOpen = true
     private var releaseFailures: [ReleaseFailure] = []
@@ -50,14 +51,17 @@ public final class RoutingSession {
         )
     }
 
+    /// - Parameter muterMaximumAge: Seconds. Tests raise it, because they do not run in real time.
     init(
         output: AudioDevice,
         hardware: any SessionHardware,
+        muterMaximumAge: Double = RoutingSession.muterMaximumAge,
         program: (Double) throws -> RAProgram,
         isCurrent: () throws -> Bool
     ) throws {
         self.output = output
         self.hardware = hardware
+        self.muterMaximumAge = muterMaximumAge
         keeper = try TapReader(
             .unmuted, output: output, hardware: hardware, program: program, isCurrent: isCurrent
         )
@@ -71,20 +75,27 @@ public final class RoutingSession {
     public func mute(isCurrent: () throws -> Bool) throws {
         guard isOpen else { throw SessionOpeningError.failed(SessionError.notOpen) }
         guard muter == nil else { throw SessionOpeningError.failed(SessionError.alreadyMuting) }
-        // This reader never becomes audible, so its program does not matter.
-        let muter = try TapReader(
-            .mutedWhenTapped, output: output, hardware: hardware,
-            program: { _ in
-                var silent = RAProgram()
-                silent.preamp = 1
-                return silent
-            },
-            // The closure of the caller could release this session or mute from it.
-            isCurrent: { try isCurrent() && isOpen && self.muter == nil }
-        )
+        let muter: TapReader
+        do {
+            // This reader never becomes audible, so its program does not matter.
+            muter = try TapReader(
+                .mutedWhenTapped, output: output, hardware: hardware,
+                program: { _ in
+                    var silent = RAProgram()
+                    silent.preamp = 1
+                    return silent
+                },
+                // The closure of the caller could release this session or mute from it.
+                isCurrent: { try isCurrent() && isOpen && self.muter == nil }
+            )
+        } catch SessionOpeningError.releaseFailed(let failures, let cause) {
+            // The original may stay muted, so a later release must not look like a success.
+            releaseFailures += failures
+            throw SessionOpeningError.releaseFailed(failures, cause: cause)
+        }
         self.muter = muter
         RAProcessorRequireMuter(
-            keeper.processor, muter.processor, Self.muterMaximumAge, Self.muterSignalLimit
+            keeper.processor, muter.processor, muterMaximumAge, Self.muterSignalLimit
         )
     }
 
@@ -143,19 +154,21 @@ public final class RoutingSession {
                 hardware.wait(seconds: Self.silencePollSeconds)
             }
         }
-        // Usually the original returns first. If this session could still be heard, it stops first,
-        // because both would play at once.
-        let failures = muter == nil || RAProcessorIsSilent(keeper.processor)
-            ? (muter?.release() ?? []) + keeper.release()
-            : keeper.release() + (muter?.release() ?? [])
-        releaseFailures = failures
+        if muter == nil || RAProcessorIsSilent(keeper.processor) {
+            releaseFailures += (muter?.release() ?? []) + keeper.release()
+        } else {
+            // This session could still be heard, so it stops before the original returns. If it
+            // does not stop, the original stays muted, because both would play at once.
+            let failures = keeper.release()
+            releaseFailures += failures.isEmpty ? muter?.release() ?? [] : failures
+        }
         // The first callback reads the memory of the second one. If any of them could still run,
         // neither is freed.
-        if failures.isEmpty {
+        if releaseFailures.isEmpty {
             RAProcessorDestroy(keeper.processor)
             if let muter { RAProcessorDestroy(muter.processor) }
         }
-        return failures
+        return releaseFailures
     }
 
     deinit {

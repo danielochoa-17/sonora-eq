@@ -5,8 +5,14 @@ import Darwin
 enum AudioSystem {
     static let object = AudioObjectID(kAudioObjectSystemObject)
 
-    static func snapshot() throws -> AudioSnapshot {
-        AudioSnapshot(output: try output(), processes: try processes(), ownPID: getpid())
+    /// - Returns: The conditions, and whether every process could be read. If not, the snapshot
+    ///   assumes the worst about it, and another reading must follow.
+    static func read() throws -> (snapshot: AudioSnapshot, isComplete: Bool) {
+        let processes = try processes()
+        return (
+            AudioSnapshot(output: try output(), processes: processes, ownPID: getpid()),
+            !processes.contains { $0.input == .unreadable }
+        )
     }
 
     /// The default output, or nil if there is none.

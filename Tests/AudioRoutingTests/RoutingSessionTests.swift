@@ -192,6 +192,44 @@ final class RoutingSessionTests: XCTestCase {
         XCTAssertEqual(Array(hardware.steps[opened...]), Self.releaseSteps + Self.muterReleaseSteps)
     }
 
+    func testOriginalStaysMutedIfPlaybackDoesNotStop() throws {
+        let session = try open()
+        try session.mute { true }
+        hardware.runCallback(1, sample: 0.5)
+        XCTAssertTrue(session.playWhenMuted())
+        hardware.runCallback(0, sample: 0.5)
+        hardware.failing = ["stop 2"]
+        XCTAssertEqual(session.release().map(\.step), ["device"])
+        XCTAssertFalse(hardware.steps.contains("stop 4"))
+    }
+
+    func testFailedCleanupOfTheSecondTapIsNotForgotten() throws {
+        let session = try open()
+        hardware.failing = ["start 4", "destroy tap 3"]
+        XCTAssertThrowsError(try session.mute { true }) { error in
+            guard case SessionOpeningError.releaseFailed = error else { return XCTFail("\(error)") }
+        }
+        XCTAssertEqual(session.release().map(\.step), ["tap"])
+        XCTAssertEqual(hardware.steps.last, "destroy tap 1")
+    }
+
+    func testStreamsReplacedWhileOpeningCancelTheSession() {
+        let replaced = StreamLayout(
+            inputChannels: [2], outputChannels: [2], inputStreams: [.stereo(1)],
+            outputStreams: [.stereo(9)]
+        )
+        // Before the device starts, and just after.
+        for (approved, starts) in [(1, false), (2, true)] {
+            let hardware = FakeHardware()
+            hardware.layouts = Array(repeating: FakeHardware.stereo, count: approved) + [replaced]
+            XCTAssertThrowsError(try open(hardware)) { error in
+                guard case SessionOpeningError.cancelled = error else { return XCTFail("\(error)") }
+            }
+            XCTAssertEqual(hardware.steps.contains("start 2"), starts)
+            XCTAssertEqual(hardware.steps.last, "destroy tap 1")
+        }
+    }
+
     func testDroppedSessionGivesTheOriginalBack() throws {
         var session: RoutingSession? = try open()
         try session?.mute { true }
@@ -245,7 +283,8 @@ final class RoutingSessionTests: XCTestCase {
 
     private func open(_ other: FakeHardware? = nil) throws -> RoutingSession {
         try RoutingSession(
-            output: Self.output, hardware: other ?? hardware, program: { _ in Self.flat },
+            output: Self.output, hardware: other ?? hardware, muterMaximumAge: 3600,
+            program: { _ in Self.flat },
             isCurrent: { true }
         )
     }

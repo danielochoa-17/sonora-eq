@@ -18,8 +18,8 @@ public final class AudioObserver: @unchecked Sendable {
     /// Core Audio can give the ID of an object that ended to a new one, so the ID is not enough.
     private struct ObservedObject: Hashable {
         let id: AudioObjectID
-        /// The UID of a device or the PID of a process.
-        let identity: String
+        /// The UID of a device or the PID of a process. A stream has none.
+        let identity: String?
     }
 
     private typealias Property = (AudioObjectPropertySelector, AudioObjectPropertyScope)
@@ -75,9 +75,9 @@ public final class AudioObserver: @unchecked Sendable {
                 // The listeners come first, so that no change falls between them and the reading.
                 let isComplete = try updateListeners()
                 wakeListener = try WakeListener(queue: queue) { [weak self] in self?.wake() }
-                let snapshot = try AudioSystem.snapshot()
+                let (snapshot, isFullyRead) = try AudioSystem.read()
                 last = snapshot
-                if !isComplete { scheduleReading(after: Self.retrySeconds) }
+                if !isComplete || !isFullyRead { scheduleReading(after: Self.retrySeconds) }
                 return snapshot
             } catch {
                 clear()
@@ -88,11 +88,16 @@ public final class AudioObserver: @unchecked Sendable {
 
     /// Reads the conditions now, without waiting for a notification.
     public static func snapshot() throws -> AudioSnapshot {
-        try AudioSystem.snapshot()
+        try AudioSystem.read().snapshot
     }
 
     public func stop() {
         onQueue { clear() }
+    }
+
+    deinit {
+        // On the queue, so that no wake callback is running while its listener goes away.
+        stop()
     }
 
     private func clear() {
@@ -129,9 +134,9 @@ public final class AudioObserver: @unchecked Sendable {
         guard let earlier = last else { return }
         do {
             let isComplete = try updateListeners()
-            let snapshot = try AudioSystem.snapshot()
+            let (snapshot, isFullyRead) = try AudioSystem.read()
             last = snapshot
-            if !isComplete { scheduleReading(after: Self.retrySeconds) }
+            if !isComplete || !isFullyRead { scheduleReading(after: Self.retrySeconds) }
             let events = snapshot.events(since: earlier)
             if !events.isEmpty { report(.success(Update(snapshot: snapshot, events: events))) }
         } catch {
@@ -149,6 +154,12 @@ public final class AudioObserver: @unchecked Sendable {
         systemListeners = []
         objectListeners = [:]
         reportInterruption(.serviceRestarted)
+    }
+
+    /// The IDs of earlier streams are then invalid, even if a new stream has the same one.
+    private func streamsReplaced() {
+        objectListeners = objectListeners.filter { $0.key.identity != nil }
+        scheduleReading(after: 0)
     }
 
     private func reportInterruption(_ event: AudioEvent) {
@@ -183,7 +194,7 @@ public final class AudioObserver: @unchecked Sendable {
                 for stream in try AudioSystem.streamObjects(
                     of: output, scope: kAudioObjectPropertyScopeOutput
                 ) {
-                    needed[ObservedObject(id: stream, identity: uid)] = Self.streamProperties
+                    needed[ObservedObject(id: stream, identity: nil)] = Self.streamProperties
                 }
             } && isComplete
         }
@@ -191,7 +202,13 @@ public final class AudioObserver: @unchecked Sendable {
         for (object, properties) in needed where objectListeners[object] == nil {
             isComplete = try unlessGone {
                 objectListeners[object] = try properties.map {
-                    try listen(to: AudioProperty(object.id, $0.0, scope: $0.1))
+                    let property = AudioProperty(object.id, $0.0, scope: $0.1)
+                    guard $0.0 == kAudioDevicePropertyStreams else {
+                        return try listen(to: property)
+                    }
+                    return try Listener(property, queue: queue) { [weak self] in
+                        self?.streamsReplaced()
+                    }
                 }
             } && isComplete
         }
