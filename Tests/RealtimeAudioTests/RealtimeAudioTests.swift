@@ -229,6 +229,8 @@ final class RealtimeAudioTests: XCTestCase {
             ("overlapping", [(80, 12, 0.7), (125, -12, 0.7)], [(80, -12, 0.7), (125, 12, 0.7)],
              100),
             ("others removed", [(80, 12, 0.7), (90, 12, 0.7), (100, 12, 10)], [(100, 12, 10)], 100),
+            ("wider and reversed", [(1000, 12, 8)], [(1000, -12, 0.5)], 1400),
+            ("narrower", [(80, -12, 0.7), (100, -18, 20)], [(80, -12, 6), (100, -18, 20)], 100),
             ("two moved", [(63, 18, 1.4), (80, 18, 1.4)], [(125, 18, 1.4), (160, 18, 1.4)], 100),
             ("moved a little", [(99, 18, 2), (100, 0, 1)], [(100, 0, 1), (101, 18, 2)], 100),
             ("others stay", [(31, -12, 2)] + kept + [(1000, 20, 2)],
@@ -273,6 +275,31 @@ final class RealtimeAudioTests: XCTestCase {
         harness.set(.flat(level: 0.5))
         harness.play([Float](repeating: 0, count: 15_360))
         XCTAssertEqual(harness.stats.activeProgram, 3)
+    }
+
+    /// The band that just left comes back, which must not disturb the one that is playing.
+    func testReturningBandLeavesTheOthersAlone() throws {
+        // Without boosts the level stays, so a tone beside the center of the other band must too.
+        let harness = try ProcessorHarness(RAProgram([(8000, -12, 8)]))
+        harness.start()
+        let tone = sine(1500, amplitude: 0.5, count: 14_880)
+        harness.play(tone)
+        harness.set(try RAProgram([(1000, -24, 1)]))
+        // It stops as soon as the change is over, while the first band still fades.
+        var played = 0
+        while harness.stats.activeProgram == 1, played < 1000 {
+            // Three whole periods, so that the tone goes on without a jump.
+            harness.play(Array(tone[..<96]), bufferSize: 96)
+            played += 1
+        }
+        XCTAssertEqual(harness.stats.activeProgram, 2)
+        harness.set(try RAProgram([(1000, -24, 1), (8000, -12, 8)]))
+        let output = harness.play(sine(1500, amplitude: 0.5, count: 48_000))
+        XCTAssertEqual(harness.stats.activeProgram, 3)
+        let levels = stride(from: 0, to: output.count, by: 480).map {
+            20 * log10(amplitude(output[$0..<$0 + 480]))
+        }
+        XCTAssertEqual(try XCTUnwrap(levels.max()), try XCTUnwrap(levels.min()), accuracy: 0.1)
     }
 
     /// Bands that leave must not end with a click, even if they ring for seconds.
@@ -361,19 +388,21 @@ final class RealtimeAudioTests: XCTestCase {
         XCTAssertEqual(amplitude(changed.play(input).suffix(4800)), expected, accuracy: 1e-4)
     }
 
-    /// This filter needs almost two minutes of audio to settle, but the control must not wait.
-    func testExtremelyNarrowProgramGivesWayInTime() throws {
+    /// This filter would ring for minutes, but it must not block the control or end in a click.
+    func testExtremelyNarrowBandFadesOut() throws {
         let rate = 8000.0
-        let harness = try ProcessorHarness(RAProgram([(3999, 24, 20)], sampleRate: rate),
-                                           sampleRate: rate)
+        let narrow = try RAProgram([(3999, 24, 20)], sampleRate: rate)
+        let harness = try ProcessorHarness(narrow, sampleRate: rate)
         harness.start()
-        harness.play(sine(3999, amplitude: 0.5, count: 80_000, sampleRate: rate))
+        let second = (0..<8000).map { Float(0.05 * cos(2 * .pi * 3999 * Double($0) / rate)) }
+        for _ in 0..<10 { harness.play(second) }
         harness.set(.flat())
-        // Up to 2 s for the change and 10 s for the removal.
-        let output = harness.play([Float](repeating: 0, count: 100_000))
+        // Up to 2 s for the change, and then the fade.
+        let output = harness.play([Float](repeating: 0, count: 40_000))
         XCTAssertEqual(harness.stats.activeProgram, 2)
         XCTAssertEqual(output.last, 0)
-        XCTAssertEqual(harness.stats.filterResets, 0)
+        // The sign alternates near half the sample rate, so compare the size of the samples.
+        XCTAssertLessThan(largestStep(output.map(abs)), 0.002)
     }
 
     func testLastRequestWins() throws {

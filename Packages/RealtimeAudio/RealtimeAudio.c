@@ -22,8 +22,8 @@ static const double kLongestChangeSeconds = 2;
 static const double kLargestLag = 1;
 /// A filter that leaves is removed when its memory is this small, 100 dB below full scale.
 static const double kInaudible = 1e-5;
-/// Only filters far narrower than those of ordinary presets need this long to become inaudible.
-static const double kLongestRemovalSeconds = 10;
+/// Fades what a removed filter still holds. A very narrow one would otherwise ring for minutes.
+static const double kRemovalFadeSeconds = 0.1;
 /// Shortest distance, in radians per sample, from a center to 0 and to half the sample rate. Closer
 /// centers leave too few digits in the coefficients.
 static const double kEdgeMargin = 1e-4;
@@ -54,9 +54,9 @@ typedef struct {
 
 /// The peaking filter of the W3C Audio EQ Cookbook.
 ///
-/// A change moves its gain in even steps of decibels, and its width in even ratios. A band that appears starts at 0 dB, where the
-/// filter returns its input exactly, and one that leaves ends there. So nothing has to be mixed, and
-/// no tone can be cancelled on the way.
+/// A change moves its gain in even steps of decibels, and its width in even ratios. A band that
+/// appears starts at 0 dB, where the filter returns its input exactly, and one that leaves ends
+/// there. So nothing has to be mixed, and no tone can be cancelled on the way.
 typedef struct {
     RABand band;
     double cosine, alpha;
@@ -80,7 +80,7 @@ typedef struct {
 typedef enum {
     PhaseStable,
     PhaseChanging,
-    /// Bands at 0 dB still hold a remainder of earlier sound, which fades by itself.
+    /// Bands at 0 dB still hold a remainder of earlier sound, which fades.
     PhaseRemoving,
 } Phase;
 
@@ -93,6 +93,8 @@ struct RAProcessor {
     RARoute route;
     double sampleRate;
     uint32_t fadeFrames;
+    /// What a frame multiplies the memory of leaving bands by.
+    double removalFade;
     double limiterRelease;
 
     // A program goes from one thread to the other by exchanging slots, so neither ever waits.
@@ -224,7 +226,8 @@ static void initializeStage(Stage *stage, const RABand *band, double gain, doubl
 }
 
 RAProcessor *RAProcessorCreate(double sampleRate, RARoute route, const RAProgram *program) {
-    if (!isfinite(sampleRate) || sampleRate < 1000 || sampleRate > 1e6 || !isUsable(program, sampleRate)
+    if (!isfinite(sampleRate) || sampleRate < 1000 || sampleRate > 1e6
+        || !isUsable(program, sampleRate)
         || !isStereo(route.inputLeft, route.inputRight, route.inputBufferCount)
         || !isStereo(route.outputLeft, route.outputRight, route.outputBufferCount)) {
         return NULL;
@@ -236,6 +239,7 @@ RAProcessor *RAProcessorCreate(double sampleRate, RARoute route, const RAProgram
     processor->route = route;
     processor->sampleRate = sampleRate;
     processor->fadeFrames = framesIn(kFadeSeconds, sampleRate);
+    processor->removalFade = exp(-1 / (kRemovalFadeSeconds * sampleRate));
     processor->limiterRelease = 1 - exp(-1 / (kLimiterReleaseSeconds * sampleRate));
     processor->controlSlot = 0;
     processor->callbackSlot = 1;
@@ -473,11 +477,13 @@ static double timeConstant(const Stage *stage, double sampleRate) {
     return pow(10, gain / 40) / (fmin(stage->alpha, stage->nextAlpha) * sampleRate);
 }
 
-/// How much of a stage's gain reaches a frequency: 1 at its center, and less away from it.
-static double shareAt(double frequency, const Stage *stage) {
+/// Decibels that a filter adds at a frequency. Warping near half the sample rate does not matter
+/// for the length of a change.
+static double responseAt(double frequency, const Stage *stage, double gain, double q) {
     const double ratio = frequency / stage->band.frequency;
-    const double distance = fmin(stage->band.q, stage->nextQ) * (ratio - 1 / ratio);
-    return 1 / (1 + distance * distance);
+    const double distance = q * (ratio - 1 / ratio);
+    const double power = pow(10, gain / 20);
+    return 10 * log10((distance * distance + power) / (distance * distance + 1 / power));
 }
 
 /// Seconds that a change needs. A filter lags behind by the decibels that it and the stages before
@@ -489,8 +495,14 @@ static double changeSeconds(const Chain *chain, double sampleRate) {
         double moved = 0, lag = 0;
         for (uint32_t index = 0; index < chain->count; index++) {
             const Stage *stage = &chain->stages[index];
-            const double share = shareAt(frequency, stage);
-            moved += share * fabs(stage->nextGain - stage->band.gain);
+            const double before
+                = responseAt(frequency, stage, stage->band.gain, stage->band.q);
+            const double after = responseAt(frequency, stage, stage->nextGain, stage->nextQ);
+            const double highest = fmax(fabs(stage->band.gain), fabs(stage->nextGain));
+            // How much of the stage reaches this frequency, from 0 to 1.
+            const double share
+                = highest > 0 ? fmax(fabs(before), fabs(after)) / highest : 0;
+            moved += fabs(after - before);
             lag += share * moved * timeConstant(stage, sampleRate);
         }
         seconds = fmax(seconds, lag / kLargestLag);
@@ -498,8 +510,9 @@ static double changeSeconds(const Chain *chain, double sampleRate) {
     return fmin(kLongestChangeSeconds, seconds);
 }
 
-/// The first band from `index` on with the same frequency and Q, or else with the same frequency.
-/// Returns the count if there is none.
+/// The first band from `index` on that continues a current one: with the same frequency and Q, or
+/// else with the same frequency and direction. A boost that turned into a cut while its width moves
+/// would swell beside the center. Returns the count if there is none.
 static uint32_t findBand(const RAProgram *program, uint32_t index, const RABand *band) {
     uint32_t found = program->bandCount;
     for (; index < program->bandCount; index++) {
@@ -507,7 +520,9 @@ static uint32_t findBand(const RAProgram *program, uint32_t index, const RABand 
             if (program->bands[index].q == band->q) {
                 return index;
             }
-            found = found < index ? found : index;
+            if (found == program->bandCount && program->bands[index].gain * band->gain > 0) {
+                found = index;
+            }
         }
     }
     return found;
@@ -521,7 +536,9 @@ static void mergeChains(const Chain *active, const RAProgram *program, double sa
     uint32_t index = 0;
     for (uint32_t old = 0; old < active->count; old++) {
         const Stage *source = &active->stages[old];
-        const uint32_t match = findBand(program, index, &source->band);
+        // A band that already left only fades. Bringing it back could displace one that stays.
+        const uint32_t match = source->isLeaving
+            ? program->bandCount : findBand(program, index, &source->band);
         const bool stays = match < program->bandCount;
         for (; stays && index < match; index++) {
             initializeStage(&merged->stages[merged->count], &program->bands[index], 0, sampleRate);
@@ -605,21 +622,26 @@ static void finishChange(RAProcessor *processor) {
         setShape(stage, stage->nextGain, stage->nextQ, stage->nextAlpha);
     }
     atomic_store_explicit(&processor->activeProgram, processor->nextNumber, memory_order_release);
-    startPhase(processor, PhaseRemoving, framesIn(kLongestRemovalSeconds, processor->sampleRate));
+    processor->phase = PhaseRemoving;
 }
 
-/// At 0 dB the memory of a filter no longer depends on its input, so it only fades.
-static bool canRemove(const Chain *chain) {
+/// Fades the memory of the bands that leave. At 0 dB it no longer depends on the input.
+///
+/// - Returns: Whether all of it is inaudible.
+static bool fadeLeavingStages(RAProcessor *processor) {
+    Chain *chain = &processor->chains[processor->activeChain];
+    bool isInaudible = true;
     for (uint32_t index = 0; index < chain->count; index++) {
-        const Stage *stage = &chain->stages[index];
+        Stage *stage = &chain->stages[index];
         for (uint32_t channel = 0; stage->isLeaving && channel < kChannels; channel++) {
-            if (fabs(stage->memory[channel].first) > kInaudible
-                || fabs(stage->memory[channel].second) > kInaudible) {
-                return false;
-            }
+            FilterMemory *memory = &stage->memory[channel];
+            memory->first *= processor->removalFade;
+            memory->second *= processor->removalFade;
+            isInaudible &= fabs(memory->first) <= kInaudible
+                && fabs(memory->second) <= kInaudible;
         }
     }
-    return true;
+    return isInaudible;
 }
 
 static void removeLeavingStages(RAProcessor *processor) {
@@ -676,16 +698,17 @@ static void advancePhase(RAProcessor *processor) {
     if (processor->phase == PhaseStable) {
         return;
     }
-    processor->phaseFrames += 1;
-    const bool isComplete = processor->phaseFrames >= processor->phaseLength;
-    if (processor->phase == PhaseChanging) {
-        if (isComplete) {
-            finishChange(processor);
-        } else {
-            advanceChange(processor);
+    if (processor->phase == PhaseRemoving) {
+        if (fadeLeavingStages(processor)) {
+            removeLeavingStages(processor);
         }
-    } else if (isComplete || canRemove(&processor->chains[processor->activeChain])) {
-        removeLeavingStages(processor);
+        return;
+    }
+    processor->phaseFrames += 1;
+    if (processor->phaseFrames >= processor->phaseLength) {
+        finishChange(processor);
+    } else {
+        advanceChange(processor);
     }
 }
 
