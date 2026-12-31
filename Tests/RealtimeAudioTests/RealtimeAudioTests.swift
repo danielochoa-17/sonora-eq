@@ -287,22 +287,29 @@ final class RealtimeAudioTests: XCTestCase {
         XCTAssertLessThan(late, early * 0.15)
     }
 
-    /// A request without any change must not lengthen the end of a band that left.
-    func testRepeatedProgramDoesNotProlongAnEndedBand() throws {
-        var endings: [Int] = []
+    /// A low sound is near zero at each crossing, so little in the memory does not mean silence.
+    func testEndOfABandIsInaudibleInBothChannels() throws {
+        let rate = 192_000.0
         for repeats in [false, true] {
-            let harness = try ProcessorHarness(RAProgram([(40, 6, 4)]), sampleRate: 192_000)
+            let harness = try ProcessorHarness(RAProgram([(32, 9, 12)]), sampleRate: rate)
             harness.start()
-            harness.play(sine(40, amplitude: 0.5, count: 384_000, sampleRate: 192_000))
+            let left = sine(32, amplitude: 0.02, count: 384_000, sampleRate: rate)
+            let right = sine(32, amplitude: 0.5, count: 384_000, sampleRate: rate)
+            _ = harness.play(left: left, right: right)
             harness.set(.flat())
-            harness.play(sine(40, amplitude: 0.5, count: 57_600, sampleRate: 192_000))
+            _ = harness.play(left: left, right: right)
             harness.play([Float](repeating: 0, count: 256), bufferSize: 256)
             if repeats { harness.set(.flat()) }
-            let output = harness.play([Float](repeating: 0, count: 192_000), bufferSize: 256)
-            endings.append(output.lastIndex { abs($0) > 1e-4 } ?? 0)
+            let silence = [Float](repeating: 0, count: 288_000)
+            let output = harness.play(left: silence, right: silence, bufferSize: 256)
+            for channel in [output.left, output.right] {
+                // Nothing that could be heard ends at once.
+                let end = channel.lastIndex { $0 != 0 } ?? 0
+                let last = channel[max(0, end - 6000)...end].map(abs).max() ?? .infinity
+                XCTAssertGreaterThan(end, 6000)
+                XCTAssertLessThan(last, 3e-5)
+            }
         }
-        XCTAssertGreaterThan(endings[0], 0)
-        XCTAssertEqual(endings[0], endings[1])
     }
 
     /// The band that just left comes back, which must not disturb the one that is playing.

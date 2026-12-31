@@ -150,6 +150,7 @@ final class RoutingSessionTests: XCTestCase {
         XCTAssertEqual(hardware.runCallback(1, sample: 0), 0)
         XCTAssertTrue(session.playWhenMuted())
         XCTAssertGreaterThan(hardware.runCallback(0, sample: 0.5), 0)
+        XCTAssertEqual(hardware.runCallback(1, sample: 0.5), 0)
         XCTAssertEqual(session.read()?.hasFault, false)
         XCTAssertTrue(session.release().isEmpty)
     }
@@ -162,6 +163,29 @@ final class RoutingSessionTests: XCTestCase {
         }
         XCTAssertFalse(hardware.steps.contains("start 4"))
         XCTAssertTrue(session.release().isEmpty)
+    }
+
+    func testFaultWhileTheSecondTapStartsCancelsMuting() throws {
+        let session = try open()
+        hardware.onStart = { [hardware] in hardware.runCallback(1, sample: 0.5, inputBuffers: 0) }
+        XCTAssertThrowsError(try session.mute { true }) { error in
+            guard case SessionOpeningError.cancelled = error else { return XCTFail("\(error)") }
+        }
+        XCTAssertEqual(hardware.steps.last, "destroy tap 3")
+        XCTAssertTrue(session.release().isEmpty)
+    }
+
+    /// Reading the device can be slow, and a request to stop can arrive meanwhile.
+    func testStopDuringTheLastReadingPreventsTheStart() {
+        var isStopped = false
+        hardware.onRateReading = { [hardware] in
+            isStopped = hardware.steps.contains("add listener 2")
+        }
+        XCTAssertThrowsError(try RoutingSession(
+            output: Self.output, hardware: hardware, program: { _ in Self.flat },
+            isCurrent: { !isStopped }
+        ))
+        XCTAssertFalse(hardware.steps.contains("start 2"))
     }
 
     func testFaultOfEitherCallbackPreventsPlayback() throws {
@@ -214,6 +238,17 @@ final class RoutingSessionTests: XCTestCase {
         // It could go on during the release and play over the original.
         XCTAssertTrue(session.release().isEmpty)
         XCTAssertEqual(Array(hardware.steps[opened...]), Self.releaseSteps + Self.muterReleaseSteps)
+    }
+
+    func testOtherFailuresOfAStoppedSessionStillReturnTheOriginal() throws {
+        let session = try open()
+        try session.mute { true }
+        hardware.runCallback(1, sample: 0.5)
+        XCTAssertTrue(session.playWhenMuted())
+        hardware.runCallback(0, sample: 0.5)
+        hardware.failing = ["destroy tap 1"]
+        XCTAssertEqual(session.release().map(\.step), ["tap"])
+        XCTAssertEqual(hardware.steps.last, "destroy tap 3")
     }
 
     func testOriginalStaysMutedIfPlaybackDoesNotStop() throws {

@@ -76,9 +76,8 @@ final class EngineRunnerTests: XCTestCase {
     func testChangeSeenWhileMutingReleases() throws {
         let mac = FakeMac(.make())
         let runner = try mac.makeRunner()
-        mac.pass(0.5, runner)
-        mac.conditions = .make(microphone: true)
-        mac.pass(2, runner)
+        mac.conditionsAtMuting = [.make(microphone: true)]
+        mac.pass(3, runner)
         XCTAssertEqual(mac.log, ["open A 48000", "cancel", "release"])
         XCTAssertEqual(mac.reports.last?.status, .steppedAside)
     }
@@ -151,7 +150,7 @@ final class EngineRunnerTests: XCTestCase {
     func testPlaybackThatStopsWhileMutingIsNotAFailure() throws {
         let mac = FakeMac(.make())
         let runner = try mac.makeRunner()
-        mac.stopsPlayingBeforeMuting = true
+        mac.conditionsAtMuting = [AudioSnapshot](repeating: .make(playing: false), count: 4)
         for _ in 0..<4 {
             mac.conditions = .make()
             mac.pass(4, runner)
@@ -159,6 +158,50 @@ final class EngineRunnerTests: XCTestCase {
         }
         XCTAssertEqual(mac.log.filter { $0 == "cancel" }.count, 4)
         XCTAssertFalse(mac.log.contains("mute"))
+    }
+
+    /// The change cancels the action and also arrives as new conditions.
+    func testChangeOfRateWhileMutingIsOneFailure() throws {
+        let mac = FakeMac(.make())
+        let runner = try mac.makeRunner()
+        mac.conditionsAtMuting = [.make(rate: 44_100), .make()]
+        mac.pass(8, runner)
+        XCTAssertEqual(mac.log.filter { $0 == "cancel" }.count, 2)
+        XCTAssertEqual(mac.reports.last?.status, .equalizing)
+    }
+
+    /// The observer could hang in Core Audio, so nothing reports the call.
+    func testStepsAsideWithoutTheObserver() throws {
+        let mac = FakeMac(.make())
+        let runner = try mac.makeRunner()
+        mac.pass(5, runner)
+        XCTAssertEqual(mac.reports.last?.status, .equalizing)
+        mac.conditions = .make(microphone: true)
+        mac.pass(2, runner)
+        XCTAssertEqual(mac.reports.last?.status, .steppedAside)
+    }
+
+    func testStopRequestDuringTheLastCheckPreventsPlayback() throws {
+        let mac = FakeMac(.make())
+        let runner = try mac.makeRunner()
+        mac.onLayoutCheck = { [unowned mac] in
+            mac.isStopRequested = mac.log.last == "mute"
+        }
+        mac.pass(2, runner)
+        XCTAssertEqual(mac.log.last, "mute")
+        runner.stop()
+        XCTAssertEqual(mac.log, ["open A 48000", "mute", "release"])
+    }
+
+    /// No report may show the new output as if it were already equalized.
+    func testNewOutputIsNeverReportedAsEqualized() throws {
+        let mac = FakeMac(.make())
+        let runner = try mac.makeRunner()
+        mac.pass(2, runner)
+        let earlier = mac.reports.count
+        mac.conditions = .make("B")
+        runner.update(mac.conditions)
+        XCTAssertEqual(mac.reports.dropFirst(earlier).map(\.status), [.checking(.settling)])
     }
 
     func testDeviceThatChangesItselfWhileOpeningIsAFailure() throws {
@@ -227,7 +270,14 @@ final class EngineRunnerTests: XCTestCase {
             mac.pass(0.1, runner)
         }
         XCTAssertEqual(mac.log.last, "release")
-        XCTAssertEqual(mac.progress, earlier + 2)
+        XCTAssertGreaterThanOrEqual(mac.progress, earlier + 2)
+
+        // A failed reading can be slow too.
+        mac.failsToRead = true
+        runner.wake()
+        earlier = mac.progress
+        mac.pass(0.5, runner)
+        XCTAssertGreaterThan(mac.progress, earlier)
     }
 
     func testRepeatedFailuresToOpenAreReported() throws {
@@ -316,7 +366,9 @@ private final class FakeMac: EngineSession {
     var changesWhileOpening = false
     var failsToRead = false
     var isMuterRunning = true
-    var stopsPlayingBeforeMuting = false
+    /// What each attempt to mute finds, while there are any.
+    var conditionsAtMuting: [AudioSnapshot] = []
+    var onLayoutCheck: () -> Void = {}
     private(set) var progress = 0
     private(set) var log: [String] = []
     private(set) var reports: [EngineReport] = []
@@ -382,7 +434,7 @@ private final class FakeMac: EngineSession {
     }
 
     func mute(isCurrent: () throws -> Bool) throws {
-        if stopsPlayingBeforeMuting { conditions = .make(playing: false) }
+        if !conditionsAtMuting.isEmpty { conditions = conditionsAtMuting.removeFirst() }
         try cancelIfChanged(isCurrent)
         log.append("mute")
         isMuted = true
@@ -409,7 +461,10 @@ private final class FakeMac: EngineSession {
         )
     }
 
-    func hasApprovedLayout() throws -> Bool { keepsLayout }
+    func hasApprovedLayout() throws -> Bool {
+        onLayoutCheck()
+        return keepsLayout
+    }
 
     func release() -> [ReleaseFailure] {
         // One more frame is limited during the fade.

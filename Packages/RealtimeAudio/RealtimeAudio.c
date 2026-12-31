@@ -72,6 +72,8 @@ typedef struct {
     bool isLeaving;
     /// Its gain reached 0 dB, so it only holds a remainder of earlier sound.
     bool hasLeft;
+    /// Turns its memory into the highest sample that the remainder can still reach.
+    double remainderScale;
 } Stage;
 
 typedef struct {
@@ -608,9 +610,19 @@ static void finishChange(RAProcessor *processor) {
         Stage *stage = &chain->stages[index];
         setGain(stage, stage->nextGain);
         stage->hasLeft = stage->isLeaving;
+        // The inverse of the sine of the resonance, also valid for a wide filter without one.
+        stage->remainderScale
+            = 2 / sqrt((1 + stage->a2 - stage->a1) * (1 + stage->a2 + stage->a1));
     }
     atomic_store_explicit(&processor->activeProgram, processor->nextNumber, memory_order_release);
     processor->phase = PhaseRemoving;
+}
+
+/// The highest sample that a filter can still give without input. A low sound near a zero crossing
+/// leaves little in the memory, although it goes on.
+static double remainderPeak(const Stage *stage, const FilterMemory *memory) {
+    return fabs(memory->first)
+        + fabs(memory->second - stage->a1 * memory->first / 2) * stage->remainderScale;
 }
 
 /// Fades the memory of the bands that left. At 0 dB it no longer depends on the input.
@@ -621,16 +633,21 @@ static bool fadeRemainders(RAProcessor *processor) {
     bool isInaudible = true;
     for (uint32_t index = 0; index < chain->count; index++) {
         Stage *stage = &chain->stages[index];
-        for (uint32_t channel = 0; stage->hasLeft && channel < kChannels; channel++) {
+        if (!stage->hasLeft) {
+            continue;
+        }
+        double peak = 0;
+        for (uint32_t channel = 0; channel < kChannels; channel++) {
             FilterMemory *memory = &stage->memory[channel];
             memory->first *= processor->removalFade;
             memory->second *= processor->removalFade;
-            if (fabs(memory->first) <= kInaudible && fabs(memory->second) <= kInaudible) {
-                // At once, because a new change can delay the removal of the band.
-                *memory = (FilterMemory){0, 0};
-            } else {
-                isInaudible = false;
-            }
+            peak = fmax(peak, remainderPeak(stage, memory));
+        }
+        if (peak <= kInaudible) {
+            // At once, because a new change can delay the removal of the band.
+            memset(stage->memory, 0, sizeof(stage->memory));
+        } else {
+            isInaudible = false;
         }
     }
     return isInaudible;

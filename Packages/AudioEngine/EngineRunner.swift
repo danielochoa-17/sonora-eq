@@ -39,6 +39,8 @@ final class EngineRunner {
     /// Shorter than the time that the model waits for events to settle, so that it then decides
     /// with fresh conditions.
     private static let refreshSeconds = 0.4
+    /// While a session is open, in case the observer stopped working.
+    private static let routineRefreshSeconds = 1.0
 
     private let environment: EngineEnvironment
     private let report: (EngineReport) -> Void
@@ -50,6 +52,7 @@ final class EngineRunner {
     private var keepsDuringCalls: Bool
     private(set) var settings: EqualizerSettings
     private var session: (any EngineSession)?
+    private var isMuting = false
     private var isPlaying = false
     /// Nil if the session was not checked since it opened its last device.
     private var lastLayoutCheck: Double?
@@ -85,11 +88,16 @@ final class EngineRunner {
         guard ending == nil else { return }
         refreshConditions()
         guard ending == nil else { return }
-        guard let session, let reading = session.read() else { return handle(.time) }
+        guard let session else { return handle(.time) }
         // An earlier check does not cover the first sound.
-        if reading.muting != nil, !isPlaying { lastLayoutCheck = nil }
-        let hasFault = reading.hasFault || !hasApprovedLayout(session)
-        if reading.muting != nil, !isPlaying, !hasFault { isPlaying = session.playWhenMuted() }
+        if isMuting, !isPlaying { lastLayoutCheck = nil }
+        // Before the reading, because it can be slow and would make the reading old.
+        let hasNewLayout = !hasApprovedLayout(session)
+        guard let reading = session.read() else { return handle(.time) }
+        let hasFault = reading.hasFault || hasNewLayout
+        if isMuting, !isPlaying, !hasFault, !environment.isStopRequested() {
+            isPlaying = session.playWhenMuted()
+        }
         handle(.reading(EngineModel.Reading(
             hasSignal: reading.inputPeak >= RASignalThreshold,
             hasFault: hasFault,
@@ -153,22 +161,29 @@ final class EngineRunner {
 
     private func refreshConditions() {
         guard let time = refreshTime else {
-            if conditions != observed { scheduleRefresh() }
+            if conditions != observed {
+                scheduleRefresh()
+            } else if session != nil {
+                scheduleRefresh(after: Self.routineRefreshSeconds)
+            }
             return
         }
         guard environment.now() >= time else { return }
         refreshTime = nil
         do {
-            let snapshot = try environment.snapshot()
-            environment.recordProgress()
-            apply(snapshot)
+            apply(try readConditions())
         } catch {
             reportFailedReading(error)
         }
     }
 
-    private func scheduleRefresh() {
-        refreshTime = environment.now() + Self.refreshSeconds
+    private func scheduleRefresh(after seconds: Double = EngineRunner.refreshSeconds) {
+        refreshTime = environment.now() + seconds
+    }
+
+    private func readConditions() throws -> AudioSnapshot {
+        defer { environment.recordProgress() }
+        return try environment.snapshot()
     }
 
     // MARK: - Actions
@@ -212,11 +227,15 @@ final class EngineRunner {
             guard let session else { return .failed }
             // The second device must be checked before anything plays.
             lastLayoutCheck = nil
-            return result { [self] in try session.mute(isCurrent: isCurrent) }
+            return result { [self] in
+                try session.mute(isCurrent: isCurrent)
+                isMuting = true
+            }
         case .release:
             let failures = session?.release() ?? []
             if let session { totals.add(session.playbackStats) }
             session = nil
+            isMuting = false
             isPlaying = false
             guard failures.isEmpty else { return releaseFailed(failures) }
             if !model.isStopping { skippedBands = [] }
@@ -255,7 +274,7 @@ final class EngineRunner {
     /// Reads the conditions again just before and after a device starts, because a notification
     /// can be late.
     private func isCurrent() throws -> Bool {
-        let now = try environment.snapshot()
+        let now = try readConditions()
         let isSameOutput = now.output == conditions.output
         conditions = now
         return isSameOutput && now.isOtherOutputRunning && !environment.isStopRequested()

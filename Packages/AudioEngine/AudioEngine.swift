@@ -37,6 +37,13 @@ public final class AudioEngine: @unchecked Sendable {
     public func start(preset: EqualizerPreset, keepsDuringCalls: Bool) throws {
         try queue.sync {
             precondition(runner == nil, "An engine starts only once")
+            // First, because every call to Core Audio could hang.
+            watchdog.start {
+                // Nothing else is safe while a Core Audio call hangs.
+                _exit(EXIT_FAILURE)
+            }
+            var hasStarted = false
+            defer { if !hasStarted { watchdog.stop() } }
             let observer = AudioObserver { [weak self] result in
                 guard let self else { return }
                 queue.async { self.receive(result) }
@@ -56,10 +63,7 @@ public final class AudioEngine: @unchecked Sendable {
             try runner.apply(runner.settings)
             self.observer = observer
             self.runner = runner
-            watchdog.start {
-                // Nothing else is safe while a Core Audio call hangs.
-                _exit(EXIT_FAILURE)
-            }
+            hasStarted = true
             startTimer()
         }
     }
