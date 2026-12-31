@@ -29,6 +29,7 @@ static const double kRemovalFadeSeconds = 0.1;
 /// centers leave too few digits in the coefficients.
 static const double kEdgeMargin = 1e-4;
 static const double kHighestGain = 24;
+static const double kLowestSampleRate = 1000, kHighestSampleRate = 1e6;
 static const double kLowestQ = 0.01, kHighestQ = 100;
 static const double kFadeSeconds = 0.02;
 static const double kLimiterReleaseSeconds = 0.2;
@@ -231,7 +232,7 @@ static void initializeStage(Stage *stage, const RABand *band, double gain, doubl
 
 RAProcessor *RAProcessorCreate(double sampleRate, RARoute route,
                                const uint32_t *outputChannelCounts, const RAProgram *program) {
-    if (!isfinite(sampleRate) || sampleRate < 1000 || sampleRate > 1e6
+    if (!(sampleRate >= kLowestSampleRate && sampleRate <= kHighestSampleRate)
         || !isUsable(program, sampleRate)
         || !isStereo(route.inputLeft, route.inputRight, route.inputBufferCount)
         || !isStereo(route.outputLeft, route.outputRight, route.outputBufferCount)) {
