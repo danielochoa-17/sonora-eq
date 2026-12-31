@@ -21,8 +21,6 @@ typedef struct {
 typedef struct {
     uint32_t inputBufferCount;
     uint32_t outputBufferCount;
-    /// In all output buffers together, because most of them can be unused.
-    uint32_t outputChannelCount;
     RAChannel inputLeft;
     RAChannel inputRight;
     RAChannel outputLeft;
@@ -88,8 +86,12 @@ extern const float RASignalThreshold;
 
 /// Starts silent. One control thread may call the functions below while the callback runs.
 ///
+/// `outputChannelCounts` holds the approved number of channels of every output buffer, also of the
+/// unused ones. It is copied.
+///
 /// Returns NULL if the sample rate, route or program is invalid, or memory is unavailable.
 RAProcessor *_Nullable RAProcessorCreate(double sampleRate, RARoute route,
+                                         const uint32_t *outputChannelCounts,
                                          const RAProgram *program);
 /// Call only after the device has stopped calling the callback.
 void RAProcessorDestroy(RAProcessor *processor);

@@ -44,7 +44,9 @@ final class TapReader {
             try hardware.verifyClock(of: device, outputUID: output.uid, tapUID: tap.uid)
             let sampleRate = try hardware.sampleRate(of: device)
             var first = try program(sampleRate)
-            guard let processor = RAProcessorCreate(sampleRate, route, &first) else {
+            guard let processor = RAProcessorCreate(
+                sampleRate, route, layout.outputChannels.map(UInt32.init), &first
+            ) else {
                 throw SessionError.processorUnavailable(sampleRate: sampleRate)
             }
             created = processor
