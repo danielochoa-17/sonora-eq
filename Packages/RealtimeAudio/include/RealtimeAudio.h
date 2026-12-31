@@ -30,9 +30,11 @@ typedef struct {
 /// A second-order filter normalized so that a0 is 1.
 typedef struct {
     double b0, b1, b2, a1, a2;
+    /// Center in hertz. It only finds the filters of two programs that belong to the same band.
+    double frequency;
 } RAFilter;
 
-/// Filters in series and the level that leaves room for them.
+/// Filters in series, mostly sorted by frequency, and the level that leaves room for them.
 typedef struct {
     /// Linear gain, above 0 and at most 1.
     double preamp;
@@ -59,7 +61,7 @@ typedef struct {
     uint64_t firstCallbackTicks;
     uint64_t firstSignalTicks;
     uint64_t firstOutputTicks;
-    /// The last program whose crossfade finished. The first program is 1.
+    /// The last program whose change finished. The first program is 1.
     uint64_t activeProgram;
     uint32_t minimumFramesPerCallback;
     uint32_t maximumFramesPerCallback;
@@ -92,9 +94,9 @@ void RAProcessorDestroy(RAProcessor *processor);
 /// several seconds for very narrow filters at low frequencies. A change that needs more than 10 s
 /// is dropped if a newer one arrives.
 ///
-/// The old and new sound are mixed for 20 ms, or 300 ms if their levels differ. Filters shift
-/// the phase, so two very different programs could cancel some tones. They are then mixed through
-/// an unfiltered sound, which takes twice as long. Extreme programs can still dip a little.
+/// Each band then moves from its old filter to its new one, in 20 ms, or 300 ms if the levels
+/// differ. Narrow, low bands take up to 2 s. Halfway, a tone can be a few decibels quieter than at
+/// both ends. With extreme presets it can also be louder, and the limiter contains it.
 ///
 /// A program that has not started is replaced, so the last request wins. Returns the number that
 /// `activeProgram` will reach, or 0 if the program is invalid.
@@ -111,8 +113,8 @@ bool RAProcessorIsSilent(const RAProcessor *processor);
 /// Call before making it audible. `muter` must live as long as `processor`.
 ///
 /// Playback stops at once and for good if the last valid callback of `muter` is older than
-/// `maximumAge` seconds, if it captured no signal within `signalLimit` seconds of its first callback, or if it
-/// had a layout fault.
+/// `maximumAge` seconds, if it captured no signal within `signalLimit` seconds of its first
+/// callback, or if it had a layout fault. The missing signal is noticed up to `maximumAge` later.
 void RAProcessorRequireMuter(RAProcessor *processor, const RAProcessor *muter, double maximumAge,
                              double signalLimit);
 bool RAProcessorMuterLost(const RAProcessor *processor);

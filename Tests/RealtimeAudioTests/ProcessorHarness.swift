@@ -172,7 +172,8 @@ extension RAProgram {
             let slots = bytes.bindMemory(to: RAFilter.self)
             for (index, filter) in design.filters.enumerated() {
                 slots[index] = RAFilter(
-                    b0: filter.b0, b1: filter.b1, b2: filter.b2, a1: filter.a1, a2: filter.a2
+                    b0: filter.b0, b1: filter.b1, b2: filter.b2, a1: filter.a1, a2: filter.a2,
+                    frequency: design.appliedBands[index].frequency
                 )
             }
         }

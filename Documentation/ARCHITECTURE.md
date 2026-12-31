@@ -9,7 +9,7 @@ Sources live in `Packages/<Module>` and tests in `Tests/<Module>Tests`.
 | --- | --- | --- |
 | `SharedModels` | Validated equalizer band and preset values | none |
 | `SonoraDSP` | Parameter math, filter coefficients and headroom for a preset | `SharedModels` |
-| `RealtimeAudio` | C audio callback: filters, crossfade, fades and limiter. It opens no device | none |
+| `RealtimeAudio` | C audio callback: filters, preset changes, fades and limiter. It opens no device | none |
 | `PresetManager` | Versioned JSON encoding and decoding of presets | `SharedModels` |
 
 ```mermaid

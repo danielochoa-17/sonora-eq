@@ -19,13 +19,14 @@ static const double kShortestWarmUpSeconds = 0.1;
 static const double kLongWarmUpSeconds = 10;
 /// New filters are heard when 1% of their start-up error is left: ln(100).
 static const double kSettledTimeConstants = 4.6;
-static const double kCrossfadeSeconds = 0.02;
-/// Used instead of the crossfade above when the two programs have different levels.
-static const double kLevelCrossfadeSeconds = 0.3;
-/// Lowest cosine of the phase between two programs that are mixed directly. At 60 degrees, a tone
-/// dips by 1.25 dB halfway.
-static const double kLowestPhaseCosine = 0.5;
-enum { kPhaseChecks = 64 };
+static const double kChangeSeconds = 0.02;
+/// Used instead of the time above when the two programs have different levels.
+static const double kLevelChangeSeconds = 0.3;
+/// A change cannot be interrupted, so even extreme presets get no more time than this.
+static const double kLongestChangeSeconds = 2;
+/// Filters of two programs whose centers differ by less than a sixth of an octave are taken for the
+/// same band.
+static const double kSameBandRatio = 1.122;
 static const double kFadeSeconds = 0.02;
 static const double kLimiterReleaseSeconds = 0.2;
 /// 18 dB above full scale. Real audio can exceed full scale a little.
@@ -37,6 +38,8 @@ static const double kHighestCoefficient = 16;
 static const double kNegligible = 1e-60;
 
 enum { kChannels = 2, kSlots = 3 };
+/// A change can remove every filter of one program and add every filter of another.
+enum { kMaximumStages = 2 * RA_MAXIMUM_FILTERS };
 /// Marks a slot index that the callback has not taken yet.
 enum { kFresh = 4 };
 
@@ -49,21 +52,37 @@ typedef struct {
     double first, second;
 } FilterMemory;
 
-/// A program and its filter memory. Used only by the callback.
 typedef struct {
-    RAProgram program;
-    uint64_t number;
-    FilterMemory memory[RA_MAXIMUM_FILTERS][kChannels];
-} Voice;
+    RAFilter filter;
+    FilterMemory memory[kChannels];
+} RunningFilter;
+
+/// Progress of a change from 0 to 1. Each frame multiplies it and adds to it.
+typedef struct {
+    double progress, factor, increment;
+} Glide;
+
+/// One step of the chain. During a change it moves from one filter to another, and a missing one
+/// passes the sound unchanged. Changing each band apart keeps the bands of two programs from
+/// cancelling each other, which mixing two whole programs does not.
+typedef struct {
+    RunningFilter current, next;
+    Glide glide;
+    bool hasCurrent, hasNext;
+    /// The next filter is the current one.
+    bool isShared;
+} Stage;
+
+typedef struct {
+    Stage stages[kMaximumStages];
+    uint32_t count;
+} Chain;
 
 typedef enum {
     PhaseStable,
-    /// The next voice runs unheard until its filters settle.
+    /// The next filters run unheard until they settle.
     PhasePreparing,
-    PhaseCrossfading,
-    /// Used instead of a direct crossfade when the two programs would cancel each other.
-    PhaseFadingToFlat,
-    PhaseFadingFromFlat,
+    PhaseChanging,
 } Phase;
 
 typedef struct {
@@ -119,8 +138,14 @@ struct RAProcessor {
     _Atomic bool muterLost;
 
     // Used only by the callback.
-    Voice voices[2];
-    uint32_t activeVoice;
+    Chain chains[2];
+    uint32_t activeChain;
+    double level, nextLevel;
+    /// Moves the inverse of the level, which matches the gain of the boosts that it makes room for.
+    Glide levelGlide;
+    uint64_t nextNumber;
+    /// Frames that the change takes after the preparation.
+    uint32_t changeLength;
     Phase phase;
     /// Length of the current phase and position in it.
     uint32_t phaseLength;
@@ -150,7 +175,7 @@ static bool isUsable(const RAProgram *program) {
         const bool isStable = fabs(filter.a2) < 1 && fabs(filter.a1) < 1 + filter.a2;
         const bool isBounded = fabs(filter.b0) <= kHighestCoefficient
             && fabs(filter.b1) <= kHighestCoefficient && fabs(filter.b2) <= kHighestCoefficient;
-        if (!isStable || !isBounded) {
+        if (!isStable || !isBounded || !isfinite(filter.frequency) || filter.frequency <= 0) {
             return false;
         }
     }
@@ -186,8 +211,12 @@ RAProcessor *RAProcessorCreate(double sampleRate, RARoute route, const RAProgram
     processor->callbackSlot = 1;
     atomic_store(&processor->mailbox, 2);
     processor->lastNumber = 1;
-    processor->voices[0].program = *program;
-    processor->voices[0].number = 1;
+    processor->level = program->preamp;
+    processor->chains[0].count = program->filterCount;
+    for (uint32_t index = 0; index < program->filterCount; index++) {
+        processor->chains[0].stages[index].current.filter = program->filters[index];
+        processor->chains[0].stages[index].hasCurrent = true;
+    }
     atomic_store(&processor->activeProgram, 1);
     processor->limiterGain = 1;
     return processor;
@@ -373,8 +402,12 @@ static bool originalIsMuted(const RAProcessor *processor) {
     const uint64_t last = atomic_load_explicit(&muter->lastCallbackTicks, memory_order_acquire);
     const uint64_t first = atomic_load_explicit(&muter->firstCallbackTicks, memory_order_relaxed);
     const uint64_t signal = atomic_load_explicit(&muter->firstSignalTicks, memory_order_relaxed);
-    return RAIsWithin(last, now, maximumAge)
-        && RAIsWithin(first, signal != 0 ? signal : now, signalLimit)
+    // Without this check, the extra time below would turn a limit of 0 into a valid one.
+    return signalLimit > 0 && RAIsWithin(last, now, maximumAge)
+        // A callback that started in time can still be measuring its signal, so it gets the time
+        // that any callback may take.
+        && RAIsWithin(first, signal != 0 ? signal : now,
+                      signal != 0 ? signalLimit : signalLimit + maximumAge)
         && !atomic_load_explicit(&muter->stopRequested, memory_order_acquire);
 }
 
@@ -400,10 +433,10 @@ static bool isSameFilter(const RAFilter *first, const RAFilter *second) {
         && first->a1 == second->a1 && first->a2 == second->a2;
 }
 
-static void startPhase(RAProcessor *processor, Phase phase, double seconds) {
+static void startPhase(RAProcessor *processor, Phase phase, uint32_t frames) {
     processor->phase = phase;
     processor->phaseFrames = 0;
-    processor->phaseLength = framesIn(seconds, processor->sampleRate);
+    processor->phaseLength = frames;
 }
 
 /// Seconds in which the slowest part of the filter's memory falls to 1/e.
@@ -414,7 +447,85 @@ static double timeConstant(const RAFilter *filter, double sampleRate) {
     return radius > 0 ? -1 / (log(radius) * sampleRate) : 0;
 }
 
-/// Takes the latest program, if any, and prepares the unheard voice with it.
+/// Linear gain of a filter at a frequency in hertz.
+static double gainAt(const RAFilter *filter, double frequency, double sampleRate) {
+    const double angle = 2 * M_PI * frequency / sampleRate;
+    const double cosine = cos(angle), sine = sin(angle);
+    const double cosine2 = cos(2 * angle), sine2 = sin(2 * angle);
+    return hypot(filter->b0 + filter->b1 * cosine + filter->b2 * cosine2,
+                 filter->b1 * sine + filter->b2 * sine2)
+        / hypot(1 + filter->a1 * cosine + filter->a2 * cosine2,
+                filter->a1 * sine + filter->a2 * sine2);
+}
+
+/// Spreads a change of linear gain over some frames.
+///
+/// Even steps of amplitude would raise a tone halfway between a cut and a boost, by several
+/// decibels with many bands. Even steps of decibels would lower it, because the two filters shift
+/// the tone in opposite directions. The square root is between both and stays closest to the
+/// levels at the ends.
+static Glide glideBetween(double current, double next, uint32_t frames) {
+    const double ratio = sqrt(next / current);
+    // Filters that are not peaks can have no gain here.
+    if (!isfinite(ratio) || ratio <= 0 || fabs(ratio - 1) < 1e-6) {
+        return (Glide){.factor = 1, .increment = 1.0 / frames};
+    }
+    const double growth = expm1(log(ratio) / frames);
+    return (Glide){.factor = 1 + growth, .increment = growth / (ratio - 1)};
+}
+
+static double advanceGlide(Glide *glide) {
+    glide->progress = glide->progress * glide->factor + glide->increment;
+    return glide->progress;
+}
+
+/// Appends a stage without any filter.
+static Stage *addStage(Chain *chain) {
+    Stage *stage = &chain->stages[chain->count];
+    chain->count += 1;
+    memset(stage, 0, sizeof(*stage));
+    return stage;
+}
+
+/// Builds the chain for a change. Programs are mostly sorted by frequency, so matching bands meet.
+/// Bands that do not meet still change safely, each on its own.
+///
+/// Current filters keep their order and memory. Moving one would change its input and be heard.
+static void mergeChains(const Chain *active, const RAProgram *program, Chain *merged) {
+    merged->count = 0;
+    uint32_t index = 0;
+    for (uint32_t old = 0; old < active->count; old++) {
+        const Stage *source = &active->stages[old];
+        if (!source->hasCurrent) {
+            continue;
+        }
+        const double frequency = source->current.filter.frequency;
+        while (index < program->filterCount
+               && program->filters[index].frequency * kSameBandRatio <= frequency) {
+            Stage *added = addStage(merged);
+            added->next.filter = program->filters[index];
+            added->hasNext = true;
+            index += 1;
+        }
+        Stage *stage = addStage(merged);
+        stage->current = source->current;
+        stage->hasCurrent = true;
+        if (index < program->filterCount
+            && program->filters[index].frequency < frequency * kSameBandRatio) {
+            stage->next.filter = program->filters[index];
+            stage->hasNext = true;
+            stage->isShared = isSameFilter(&stage->next.filter, &stage->current.filter);
+            index += 1;
+        }
+    }
+    for (; index < program->filterCount; index++) {
+        Stage *added = addStage(merged);
+        added->next.filter = program->filters[index];
+        added->hasNext = true;
+    }
+}
+
+/// Takes the latest program, if any, and starts to prepare it.
 static void takeProgram(RAProcessor *processor) {
     if (!(atomic_load_explicit(&processor->mailbox, memory_order_relaxed) & kFresh)) {
         return;
@@ -423,96 +534,111 @@ static void takeProgram(RAProcessor *processor) {
         &processor->mailbox, processor->callbackSlot, memory_order_acq_rel);
     processor->callbackSlot = taken & ~(uint32_t)kFresh;
     const Slot *slot = &processor->slots[processor->callbackSlot];
-    const Voice *active = &processor->voices[processor->activeVoice];
-    Voice *next = &processor->voices[1 - processor->activeVoice];
-    next->program = slot->program;
-    next->number = slot->number;
-    memset(next->memory, 0, sizeof(next->memory));
-    // Filters that start both programs already have the right memory.
-    uint32_t index = 0;
-    while (index < next->program.filterCount && index < active->program.filterCount
-           && isSameFilter(&next->program.filters[index], &active->program.filters[index])) {
-        memcpy(next->memory[index], active->memory[index], sizeof(next->memory[index]));
-        index += 1;
+    Chain *merged = &processor->chains[1 - processor->activeChain];
+    mergeChains(&processor->chains[processor->activeChain], &slot->program, merged);
+    processor->activeChain = 1 - processor->activeChain;
+    processor->nextLevel = slot->program.preamp;
+    processor->nextNumber = slot->number;
+
+    double total = 0, slowest = 0;
+    for (uint32_t index = 0; index < merged->count; index++) {
+        const Stage *stage = &merged->stages[index];
+        if (stage->hasNext && !stage->isShared) {
+            const double time
+                = kSettledTimeConstants * timeConstant(&stage->next.filter, processor->sampleRate);
+            total += time;
+            slowest = fmax(slowest, time);
+        }
     }
-    // Each filter waits for the ones before it, so the times add up.
-    double settling = 0;
-    for (; index < next->program.filterCount; index++) {
-        settling += timeConstant(&next->program.filters[index], processor->sampleRate);
+    // The change moves the input of the later filters, so it gives them time to follow.
+    const double shortest
+        = processor->nextLevel == processor->level ? kChangeSeconds : kLevelChangeSeconds;
+    const double seconds = fmin(kLongestChangeSeconds, fmax(shortest, total - slowest));
+    processor->changeLength = framesIn(seconds, processor->sampleRate);
+    processor->levelGlide
+        = glideBetween(1 / processor->level, 1 / processor->nextLevel, processor->changeLength);
+    for (uint32_t index = 0; index < merged->count; index++) {
+        Stage *stage = &merged->stages[index];
+        const RAFilter *current = &stage->current.filter, *next = &stage->next.filter;
+        const double frequency = stage->hasNext ? next->frequency : current->frequency;
+        stage->glide = glideBetween(
+            stage->hasCurrent ? gainAt(current, frequency, processor->sampleRate) : 1,
+            stage->hasNext ? gainAt(next, frequency, processor->sampleRate) : 1,
+            processor->changeLength);
     }
     startPhase(processor, PhasePreparing,
-               fmax(kShortestWarmUpSeconds, settling * kSettledTimeConstants));
+               framesIn(fmax(kShortestWarmUpSeconds, slowest), processor->sampleRate));
 }
 
-static double runFilters(Voice *voice, uint32_t channel, double sample) {
-    for (uint32_t index = 0; index < voice->program.filterCount; index++) {
-        const RAFilter *filter = &voice->program.filters[index];
-        FilterMemory *memory = &voice->memory[index][channel];
-        const double result = filter->b0 * sample + memory->first;
-        memory->first = filter->b1 * sample - filter->a1 * result + memory->second;
-        memory->second = filter->b2 * sample - filter->a2 * result;
-        sample = result;
+/// Makes the next filters the current ones. The stages that go away already pass the sound
+/// unchanged, so the input of the others stays the same.
+static void finishChange(RAProcessor *processor) {
+    Chain *chain = &processor->chains[processor->activeChain];
+    uint32_t kept = 0;
+    for (uint32_t index = 0; index < chain->count; index++) {
+        const Stage *stage = &chain->stages[index];
+        if (!stage->hasNext) {
+            continue;
+        }
+        const RunningFilter filter = stage->isShared ? stage->current : stage->next;
+        Stage *target = &chain->stages[kept];
+        *target = (Stage){.current = filter, .hasCurrent = true};
+        kept += 1;
+    }
+    chain->count = kept;
+    processor->level = processor->nextLevel;
+    processor->phase = PhaseStable;
+    atomic_store_explicit(&processor->activeProgram, processor->nextNumber,
+                          memory_order_release);
+}
+
+static double runFilter(RunningFilter *running, uint32_t channel, double sample) {
+    const RAFilter *filter = &running->filter;
+    FilterMemory *memory = &running->memory[channel];
+    const double result = filter->b0 * sample + memory->first;
+    memory->first = filter->b1 * sample - filter->a1 * result + memory->second;
+    memory->second = filter->b2 * sample - filter->a2 * result;
+    return result;
+}
+
+static double runChain(Chain *chain, uint32_t channel, double sample) {
+    for (uint32_t index = 0; index < chain->count; index++) {
+        Stage *stage = &chain->stages[index];
+        const double current
+            = stage->hasCurrent ? runFilter(&stage->current, channel, sample) : sample;
+        if (stage->isShared) {
+            sample = current;
+            continue;
+        }
+        const double next = stage->hasNext ? runFilter(&stage->next, channel, sample) : sample;
+        const double progress = stage->glide.progress;
+        sample = progress > 0 ? current + (next - current) * progress : current;
     }
     return sample;
 }
 
 /// Clears memory that is invalid, or so small that it only slows the processor.
-static void checkMemory(RAProcessor *processor, Voice *voice) {
-    for (uint32_t index = 0; index < voice->program.filterCount; index++) {
-        for (uint32_t channel = 0; channel < kChannels; channel++) {
-            FilterMemory *memory = &voice->memory[index][channel];
-            if (!isfinite(memory->first) || !isfinite(memory->second)) {
-                memset(voice->memory, 0, sizeof(voice->memory));
-                add(&processor->filterResets, 1);
-                return;
-            }
+static void checkMemory(RAProcessor *processor) {
+    Chain *chain = &processor->chains[processor->activeChain];
+    bool isInvalid = false;
+    for (uint32_t index = 0; index < chain->count; index++) {
+        RunningFilter *filters[2] = {&chain->stages[index].current, &chain->stages[index].next};
+        for (uint32_t item = 0; item < 2 * kChannels; item++) {
+            FilterMemory *memory = &filters[item / kChannels]->memory[item % kChannels];
+            isInvalid |= !isfinite(memory->first) || !isfinite(memory->second);
             if (fabs(memory->first) < kNegligible && fabs(memory->second) < kNegligible) {
                 *memory = (FilterMemory){0, 0};
             }
         }
     }
-}
-
-/// Multiplies a complex response by that of a filter, without the scale of its denominator.
-static void applyResponse(const RAFilter *filter, double cosine, double sine, double value[2]) {
-    // z^-1 is (cosine, -sine), and z^-2 is its square.
-    const double cosine2 = cosine * cosine - sine * sine;
-    const double sine2 = 2 * sine * cosine;
-    const double upReal = filter->b0 + filter->b1 * cosine + filter->b2 * cosine2;
-    const double upImaginary = -(filter->b1 * sine + filter->b2 * sine2);
-    const double downReal = 1 + filter->a1 * cosine + filter->a2 * cosine2;
-    const double downImaginary = -(filter->a1 * sine + filter->a2 * sine2);
-    // Multiplying by the conjugate gives the same phase as dividing.
-    const double real = upReal * downReal + upImaginary * downImaginary;
-    const double imaginary = upImaginary * downReal - upReal * downImaginary;
-    const double product[2] = {
-        value[0] * real - value[1] * imaginary, value[0] * imaginary + value[1] * real,
-    };
-    // Only the phase matters, and without this the size could overflow.
-    const double size = hypot(product[0], product[1]);
-    value[0] = size > 0 ? product[0] / size : value[0];
-    value[1] = size > 0 ? product[1] / size : value[1];
-}
-
-/// Whether some tone would nearly disappear halfway through a direct crossfade.
-static bool wouldCancel(const RAProgram *first, const RAProgram *second) {
-    for (uint32_t check = 0; check < kPhaseChecks; check++) {
-        // Spread evenly in pitch over about 11 octaves, up to near half the sample rate.
-        const double angle = 3.1 * pow(2, -11.0 * check / kPhaseChecks);
-        const double cosine = cos(angle), sine = sin(angle);
-        double responses[2][2] = {{1, 0}, {1, 0}};
-        for (uint32_t index = 0; index < first->filterCount; index++) {
-            applyResponse(&first->filters[index], cosine, sine, responses[0]);
-        }
-        for (uint32_t index = 0; index < second->filterCount; index++) {
-            applyResponse(&second->filters[index], cosine, sine, responses[1]);
-        }
-        if (responses[0][0] * responses[1][0] + responses[0][1] * responses[1][1]
-            < kLowestPhaseCosine) {
-            return true;
-        }
+    if (!isInvalid) {
+        return;
     }
-    return false;
+    for (uint32_t index = 0; index < chain->count; index++) {
+        memset(chain->stages[index].current.memory, 0, sizeof(chain->stages[index].current.memory));
+        memset(chain->stages[index].next.memory, 0, sizeof(chain->stages[index].next.memory));
+    }
+    add(&processor->filterResets, 1);
 }
 
 /// Moves to the next phase when the current one is complete.
@@ -524,24 +650,11 @@ static void advancePhase(RAProcessor *processor) {
     if (processor->phaseFrames < processor->phaseLength) {
         return;
     }
-    const Voice *next = &processor->voices[1 - processor->activeVoice];
     if (processor->phase == PhasePreparing) {
-        const Voice *active = &processor->voices[processor->activeVoice];
-        startPhase(processor,
-                   wouldCancel(&active->program, &next->program)
-                       ? PhaseFadingToFlat : PhaseCrossfading,
-                   next->program.preamp == active->program.preamp
-                       ? kCrossfadeSeconds : kLevelCrossfadeSeconds);
-        return;
+        startPhase(processor, PhaseChanging, processor->changeLength);
+    } else {
+        finishChange(processor);
     }
-    if (processor->phase == PhaseFadingToFlat) {
-        processor->phase = PhaseFadingFromFlat;
-        processor->phaseFrames = 0;
-        return;
-    }
-    processor->activeVoice = 1 - processor->activeVoice;
-    processor->phase = PhaseStable;
-    atomic_store_explicit(&processor->activeProgram, next->number, memory_order_release);
 }
 
 static double advanceFade(RAProcessor *processor, bool audible) {
@@ -598,37 +711,21 @@ static void render(RAProcessor *processor, uint64_t start, const ChannelView inp
     float outputPeak = 0;
 
     for (uint32_t frame = 0; frame < output[0].frames; frame++) {
-        Voice *active = &processor->voices[processor->activeVoice];
-        Voice *next = &processor->voices[1 - processor->activeVoice];
-        const Phase phase = processor->phase;
-        const double progress = (processor->phaseFrames + 1.0) / processor->phaseLength;
-        const double flatLevel = fmin(active->program.preamp, next->program.preamp);
-        const double fade = advanceFade(processor, plays);
+        Chain *chain = &processor->chains[processor->activeChain];
+        double level = processor->level;
+        if (processor->phase == PhaseChanging) {
+            const double progress = advanceGlide(&processor->levelGlide);
+            level = 1 / ((1 - progress) / processor->level + progress / processor->nextLevel);
+            for (uint32_t index = 0; index < chain->count; index++) {
+                advanceGlide(&chain->stages[index].glide);
+            }
+        }
+        const double gain = level * advanceFade(processor, plays);
         double mixed[kChannels];
         for (uint32_t channel = 0; channel < kChannels; channel++) {
             const float sample = cleanSample(
                 input[channel].samples[frame * input[channel].stride], &inputPeak, &rejected);
-            double result = runFilters(active, channel, sample) * active->program.preamp;
-            if (phase != PhaseStable) {
-                const double upcoming = runFilters(next, channel, sample) * next->program.preamp;
-                // Each program fits below full scale at its own level, so any mix does too.
-                const double flat = sample * flatLevel;
-                switch (phase) {
-                case PhaseStable:
-                case PhasePreparing:
-                    break;
-                case PhaseCrossfading:
-                    result += (upcoming - result) * progress;
-                    break;
-                case PhaseFadingToFlat:
-                    result += (flat - result) * progress;
-                    break;
-                case PhaseFadingFromFlat:
-                    result = flat + (upcoming - flat) * progress;
-                    break;
-                }
-            }
-            mixed[channel] = result * fade;
+            mixed[channel] = runChain(chain, channel, sample) * gain;
         }
         limited += limitFrame(processor, mixed);
         for (uint32_t channel = 0; channel < kChannels; channel++) {
@@ -639,10 +736,7 @@ static void render(RAProcessor *processor, uint64_t start, const ChannelView inp
         advancePhase(processor);
     }
 
-    checkMemory(processor, &processor->voices[processor->activeVoice]);
-    if (processor->phase != PhaseStable) {
-        checkMemory(processor, &processor->voices[1 - processor->activeVoice]);
-    }
+    checkMemory(processor);
     if (!isfinite(processor->limiterGain)) {
         processor->limiterGain = 1;
     }

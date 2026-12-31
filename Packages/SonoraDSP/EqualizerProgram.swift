@@ -4,7 +4,9 @@ import SharedModels
 public struct EqualizerProgram: Equatable, Sendable {
     public static let maximumBands = 32
 
-    /// One filter for each band that applies. Boosts and cuts alternate, see `balanced`.
+    /// The bands that apply, in the order of `filters`: by frequency, except in extreme presets.
+    public let appliedBands: [EqualizerBand]
+    /// One filter for each applied band. The order matters, see `ordered`.
     public let filters: [BiquadCoefficients]
     /// Gain in dB before the filters. It is the preset's value, or less if the combined peak of
     /// the filters needs more room below full scale.
@@ -34,30 +36,37 @@ public struct EqualizerProgram: Equatable, Sendable {
                 skipped.append(band)
             }
         }
-        filters = Self.balanced(applied).map(\.filter)
+        applied = Self.ordered(applied)
+        appliedBands = applied.map(\.band)
+        filters = applied.map(\.filter)
         skippedBands = skipped
         preamp = min(
             preset.preamp,
-            -(try CombinedPeak(of: applied.map(\.band), sampleRate: sampleRate).decibels)
+            -(try CombinedPeak(of: appliedBands, sampleRate: sampleRate).decibels)
         )
     }
 
     private typealias AppliedBand = (band: EqualizerBand, filter: BiquadCoefficients)
 
-    /// Orders bands by frequency, with boosts and cuts in turns so that their gains add up to
-    /// little at any point. Many cuts followed by as many boosts would amplify the rounding errors
-    /// of the cuts, and turn near silence into loud noise.
-    private static func balanced(_ bands: [AppliedBand]) -> [AppliedBand] {
-        let sorted = bands.sorted { $0.band.frequency < $1.band.frequency }
-        var boosts = sorted.filter { $0.band.gain >= 0 }[...]
-        var cuts = sorted.filter { $0.band.gain < 0 }[...]
+    /// Orders bands by frequency, unless their gains add up to more than `highestTotal` in either
+    /// direction. A band of the opposite sign then comes first, because many cuts followed by as
+    /// many boosts, or the reverse, would turn rounding errors into loud noise.
+    private static func ordered(_ bands: [AppliedBand]) -> [AppliedBand] {
+        var remaining = bands.sorted {
+            ($0.band.frequency, $0.band.gain) < ($1.band.frequency, $1.band.gain)
+        }
         var result: [AppliedBand] = []
         var total = 0.0
-        while let next = total > 0
-            ? cuts.popFirst() ?? boosts.popFirst() : boosts.popFirst() ?? cuts.popFirst() {
+        while let first = remaining.first {
+            let isWithinLimit = abs(total + first.band.gain) <= highestTotal
+            let opposite = isWithinLimit ? nil : remaining.firstIndex { $0.band.gain * total < 0 }
+            let next = remaining.remove(at: opposite ?? remaining.startIndex)
             total += next.band.gain
             result.append(next)
         }
         return result
     }
+
+    /// In decibels. Most presets stay within it, so they keep the order by frequency.
+    private static let highestTotal = 60.0
 }
