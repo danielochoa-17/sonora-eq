@@ -180,39 +180,42 @@ public final class AudioObserver: @unchecked Sendable {
             } + [Listener(restart, queue: queue) { [weak self] in self?.serviceRestarted() }]
         }
         var isComplete = true
-        var needed: [ObservedObject: [Property]] = [:]
+        var current: Set<ObservedObject> = []
         for process in try AudioSystem.processObjects() {
             isComplete = try unlessGone {
                 let pid = try AudioSystem.pid(of: process)
-                needed[ObservedObject(id: process, identity: "\(pid)")] = Self.processProperties
+                let object = ObservedObject(id: process, identity: "\(pid)")
+                current.insert(object)
+                try observe(object, Self.processProperties)
             } && isComplete
         }
         if let output = try AudioSystem.defaultOutput() {
             isComplete = try unlessGone {
                 let uid = try AudioSystem.uid(of: output)
-                needed[ObservedObject(id: output, identity: uid)] = Self.outputProperties
+                let object = ObservedObject(id: output, identity: uid)
+                current.insert(object)
+                // Before its streams are read, so that no new stream is missed.
+                try observe(object, Self.outputProperties)
                 for stream in try AudioSystem.streamObjects(
                     of: output, scope: kAudioObjectPropertyScopeOutput
                 ) {
-                    needed[ObservedObject(id: stream, identity: nil)] = Self.streamProperties
+                    let object = ObservedObject(id: stream, identity: nil)
+                    current.insert(object)
+                    try observe(object, Self.streamProperties)
                 }
             } && isComplete
         }
-        objectListeners = objectListeners.filter { needed[$0.key] != nil }
-        for (object, properties) in needed where objectListeners[object] == nil {
-            isComplete = try unlessGone {
-                objectListeners[object] = try properties.map {
-                    let property = AudioProperty(object.id, $0.0, scope: $0.1)
-                    guard $0.0 == kAudioDevicePropertyStreams else {
-                        return try listen(to: property)
-                    }
-                    return try Listener(property, queue: queue) { [weak self] in
-                        self?.streamsReplaced()
-                    }
-                }
-            } && isComplete
-        }
+        objectListeners = objectListeners.filter { current.contains($0.key) }
         return isComplete
+    }
+
+    private func observe(_ object: ObservedObject, _ properties: [Property]) throws {
+        guard objectListeners[object] == nil else { return }
+        objectListeners[object] = try properties.map {
+            let property = AudioProperty(object.id, $0.0, scope: $0.1)
+            guard $0.0 == kAudioDevicePropertyStreams else { return try listen(to: property) }
+            return try Listener(property, queue: queue) { [weak self] in self?.streamsReplaced() }
+        }
     }
 
     /// - Returns: False if Core Audio does not know the object that `body` uses.

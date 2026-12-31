@@ -142,6 +142,7 @@ final class RoutingSessionTests: XCTestCase {
         XCTAssertFalse(session.playWhenMuted())
 
         try session.mute { true }
+        XCTAssertTrue(hardware.steps.contains("create muting tap 3"))
         XCTAssertFalse(session.playWhenMuted())
         XCTAssertEqual(hardware.runCallback(0, sample: 0.5), 0)
 

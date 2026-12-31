@@ -172,8 +172,11 @@ public final class RoutingSession {
     }
 
     deinit {
-        // Without this, the original would stay muted. Only an explicit release reports failures.
-        _ = release()
+        // Without this, the original would stay muted. Nobody is left to receive a failure, and
+        // only the end of the process then returns the original.
+        if isOpen, !release().isEmpty {
+            fatalError("A session was dropped and could not be released")
+        }
     }
 }
 

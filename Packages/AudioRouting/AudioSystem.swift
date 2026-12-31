@@ -11,7 +11,7 @@ enum AudioSystem {
         let processes = try processes()
         return (
             AudioSnapshot(output: try output(), processes: processes, ownPID: getpid()),
-            !processes.contains { $0.input == .unreadable }
+            processes.allSatisfy(\.isFullyRead)
         )
     }
 
