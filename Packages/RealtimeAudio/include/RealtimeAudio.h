@@ -21,6 +21,8 @@ typedef struct {
 typedef struct {
     uint32_t inputBufferCount;
     uint32_t outputBufferCount;
+    /// In all output buffers together, because most of them can be unused.
+    uint32_t outputChannelCount;
     RAChannel inputLeft;
     RAChannel inputRight;
     RAChannel outputLeft;
