@@ -159,7 +159,9 @@ extension RAProgram {
         let design = try EqualizerProgram(
             preset: EqualizerPreset(
                 name: "Test", preamp: preamp,
-                bands: bands.map { try EqualizerBand(frequency: $0.frequency, gain: $0.gain, q: $0.q) }
+                bands: bands.map {
+                    try EqualizerBand(frequency: $0.frequency, gain: $0.gain, q: $0.q)
+                }
             ),
             sampleRate: sampleRate
         )

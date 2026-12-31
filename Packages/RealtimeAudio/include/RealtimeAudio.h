@@ -55,7 +55,7 @@ typedef struct {
     uint64_t overloads;
     uint64_t totalProcessingTicks;
     uint64_t maximumProcessingTicks;
-    /// Host times of the first callback, captured signal and nonzero output, or 0.
+    /// Host times of the first valid callback, captured signal and nonzero output, or 0.
     uint64_t firstCallbackTicks;
     uint64_t firstSignalTicks;
     uint64_t firstOutputTicks;
@@ -88,19 +88,24 @@ void RAProcessorDestroy(RAProcessor *processor);
 
 /// Changes to another program without a click or a jump in level. It never waits.
 ///
+/// The change starts when the new filters have settled: 0.1 s for most programs, and up to 10 s
+/// for very narrow filters at low frequencies.
+///
 /// A program that has not started is replaced, so the last request wins. Returns the number that
 /// `activeProgram` will reach, or 0 if the program is invalid.
 uint64_t RAProcessorSetProgram(RAProcessor *processor, const RAProgram *program);
 
 /// Fades in, or fades out to exact silence. It never waits.
 void RAProcessorSetAudible(RAProcessor *processor, bool audible);
-/// Whether the last callback wrote only silence and the next ones will too.
+/// Whether a whole buffer was silent after the last request to stop, or a layout fault or a lost
+/// muter ended playback. It stays false if the device stops calling the callback, so do not wait without a
+/// limit.
 bool RAProcessorIsSilent(const RAProcessor *processor);
 
 /// Lets `processor` play only while `muter`, which mutes the original sound, keeps running.
 /// Call before making it audible. `muter` must live as long as `processor`.
 ///
-/// Playback stops at once and for good if the last callback of `muter` is older than `maximumAge`
+/// Playback stops at once and for good if the last valid callback of `muter` is older than `maximumAge`
 /// seconds, if it captured no signal within `signalLimit` seconds of its first callback, or if it
 /// had a layout fault.
 void RAProcessorRequireMuter(RAProcessor *processor, const RAProcessor *muter, double maximumAge,

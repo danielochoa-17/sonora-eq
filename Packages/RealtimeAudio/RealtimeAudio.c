@@ -14,15 +14,23 @@ _Static_assert(ATOMIC_POINTER_LOCK_FREE == 2, "Atomic pointers must be lock-free
 const float RACeiling = 0.98855309f;
 const float RASignalThreshold = 0.0005f;
 
-static const double kWarmUpSeconds = 0.1;
+static const double kShortestWarmUpSeconds = 0.1;
+/// Only extreme presets need more, such as several boosts at 20 Hz with a Q of 20.
+static const double kLongestWarmUpSeconds = 10;
+/// New filters are heard when 1% of their start-up error is left: ln(100).
+static const double kSettledTimeConstants = 4.6;
 static const double kCrossfadeSeconds = 0.02;
-static const double kLevelSeconds = 0.3;
+/// Used instead of the crossfade above when the two programs have different levels.
+static const double kLevelCrossfadeSeconds = 0.3;
 static const double kFadeSeconds = 0.02;
 static const double kLimiterReleaseSeconds = 0.2;
 /// 18 dB above full scale. Real audio can exceed full scale a little.
 static const float kHighestInput = 8;
-/// About 300 dB below full scale. Smaller filter memory is inaudible and only slows the processor.
-static const double kNegligible = 1e-15;
+/// Highest filter coefficient that a 24 dB band can need, rounded up.
+static const double kHighestCoefficient = 16;
+/// Smaller filter memory is cleared, because the smallest numbers slow some processors. It stays
+/// inaudible even after 31 more boosts of 24 dB, which multiply it by about 1e37.
+static const double kNegligible = 1e-60;
 
 enum { kChannels = 2, kSlots = 3 };
 /// Marks a slot index that the callback has not taken yet.
@@ -46,7 +54,7 @@ typedef struct {
 
 typedef enum {
     PhaseStable,
-    /// The next voice runs unheard, and the level drops if it needs more room.
+    /// The next voice runs unheard until its filters settle.
     PhasePreparing,
     PhaseCrossfading,
 } Phase;
@@ -56,16 +64,10 @@ typedef struct {
     bool known;
 } Timeline;
 
-/// A change that takes a fixed number of frames.
-typedef struct {
-    double target;
-    double ratio;
-    uint32_t remaining;
-} LevelRamp;
-
 struct RAProcessor {
     RARoute route;
-    uint32_t warmUpFrames, crossfadeFrames, levelFrames, fadeFrames;
+    double sampleRate;
+    uint32_t fadeFrames;
     double limiterRelease;
 
     // A program goes from one thread to the other by exchanging slots, so neither ever waits.
@@ -77,7 +79,8 @@ struct RAProcessor {
     uint64_t lastNumber;
 
     // Written by the control thread, read by the callback.
-    _Atomic bool audible;
+    /// Whether to play, in the lowest bit, and a number that changes with every request.
+    _Atomic uint64_t audibleRequest;
     const RAProcessor *_Atomic muter;
     _Atomic uint64_t muterMaximumAge;
     _Atomic uint64_t muterSignalLimit;
@@ -103,7 +106,8 @@ struct RAProcessor {
     _Atomic uint32_t maximumFrames;
     _Atomic float inputPeak;
     _Atomic float outputPeak;
-    _Atomic bool fadedOut;
+    /// The last request for which a whole buffer was silent.
+    _Atomic uint64_t silentRequest;
     _Atomic bool stopRequested;
     _Atomic bool muterLost;
 
@@ -111,9 +115,9 @@ struct RAProcessor {
     Voice voices[2];
     uint32_t activeVoice;
     Phase phase;
+    /// Length of the current phase and position in it.
+    uint32_t phaseLength;
     uint32_t phaseFrames;
-    double level;
-    LevelRamp levelRamp;
     uint32_t fadePosition;
     double limiterGain;
     Timeline inputTimeline;
@@ -137,7 +141,9 @@ static bool isUsable(const RAProgram *program) {
         const RAFilter filter = program->filters[index];
         // A NaN fails every comparison.
         const bool isStable = fabs(filter.a2) < 1 && fabs(filter.a1) < 1 + filter.a2;
-        if (!isStable || !isfinite(filter.b0) || !isfinite(filter.b1) || !isfinite(filter.b2)) {
+        const bool isBounded = fabs(filter.b0) <= kHighestCoefficient
+            && fabs(filter.b1) <= kHighestCoefficient && fabs(filter.b2) <= kHighestCoefficient;
+        if (!isStable || !isBounded) {
             return false;
         }
     }
@@ -157,9 +163,7 @@ RAProcessor *RAProcessorCreate(double sampleRate, RARoute route, const RAProgram
         return NULL;
     }
     processor->route = route;
-    processor->warmUpFrames = framesIn(kWarmUpSeconds, sampleRate);
-    processor->crossfadeFrames = framesIn(kCrossfadeSeconds, sampleRate);
-    processor->levelFrames = framesIn(kLevelSeconds, sampleRate);
+    processor->sampleRate = sampleRate;
     processor->fadeFrames = framesIn(kFadeSeconds, sampleRate);
     processor->limiterRelease = 1 - exp(-1 / (kLimiterReleaseSeconds * sampleRate));
     processor->controlSlot = 0;
@@ -169,9 +173,7 @@ RAProcessor *RAProcessorCreate(double sampleRate, RARoute route, const RAProgram
     processor->voices[0].program = *program;
     processor->voices[0].number = 1;
     atomic_store(&processor->activeProgram, 1);
-    processor->level = program->preamp;
     processor->limiterGain = 1;
-    atomic_store(&processor->fadedOut, true);
     return processor;
 }
 
@@ -194,15 +196,17 @@ uint64_t RAProcessorSetProgram(RAProcessor *processor, const RAProgram *program)
 }
 
 void RAProcessorSetAudible(RAProcessor *processor, bool audible) {
-    if (audible) {
-        // Cleared first, so the control thread cannot read a silence that is about to end.
-        atomic_store(&processor->fadedOut, false);
+    const uint64_t request = atomic_load(&processor->audibleRequest);
+    if ((request & 1) != audible) {
+        atomic_store(&processor->audibleRequest, ((request | 1) + 1) | audible);
     }
-    atomic_store(&processor->audible, audible);
 }
 
 bool RAProcessorIsSilent(const RAProcessor *processor) {
-    return !atomic_load(&processor->audible) && atomic_load(&processor->fadedOut);
+    const uint64_t request = atomic_load(&processor->audibleRequest);
+    // An older callback can only confirm an older request.
+    return atomic_load(&processor->stopRequested) || atomic_load(&processor->muterLost)
+        || (!(request & 1) && atomic_load(&processor->silentRequest) == request);
 }
 
 static uint64_t hostTicks(double seconds) {
@@ -210,7 +214,7 @@ static uint64_t hostTicks(double seconds) {
     mach_timebase_info(&timebase);
     const double ticksPerSecond = 1e9 * timebase.denom / timebase.numer;
     // A NaN fails the comparison and becomes zero, which keeps the processor silent.
-    return (uint64_t)((seconds > 0 ? fmin(seconds, 10) : 0) * ticksPerSecond);
+    return (uint64_t)((seconds > 0 ? fmin(seconds, 3600) : 0) * ticksPerSecond);
 }
 
 void RAProcessorRequireMuter(RAProcessor *processor, const RAProcessor *muter, double maximumAge,
@@ -296,7 +300,8 @@ static bool viewChannel(const AudioBufferList *list, RAChannel channel, ChannelV
     const AudioBuffer *buffer = &list->mBuffers[channel.buffer];
     // Core Audio passes a null pointer with a nonzero size for a disabled stream.
     if (buffer->mData == NULL || buffer->mNumberChannels != channel.channelCount
-        || channel.channel >= channel.channelCount) {
+        || channel.channel >= channel.channelCount
+        || buffer->mDataByteSize % (sizeof(float) * buffer->mNumberChannels) != 0) {
         return false;
     }
     view->samples = (float *)buffer->mData + channel.channel;
@@ -373,12 +378,18 @@ static bool isSameFilter(const RAFilter *first, const RAFilter *second) {
         && first->a1 == second->a1 && first->a2 == second->a2;
 }
 
-static void rampLevel(RAProcessor *processor, double target) {
-    processor->levelRamp = (LevelRamp){
-        .target = target,
-        .ratio = pow(target / processor->level, 1.0 / processor->levelFrames),
-        .remaining = target == processor->level ? 0 : processor->levelFrames,
-    };
+static void startPhase(RAProcessor *processor, Phase phase, double seconds) {
+    processor->phase = phase;
+    processor->phaseFrames = 0;
+    processor->phaseLength = framesIn(seconds, processor->sampleRate);
+}
+
+/// Seconds in which the slowest part of the filter's memory falls to 1/e.
+static double timeConstant(const RAFilter *filter, double sampleRate) {
+    const double discriminant = filter->a1 * filter->a1 - 4 * filter->a2;
+    const double radius = discriminant > 0
+        ? (fabs(filter->a1) + sqrt(discriminant)) / 2 : sqrt(filter->a2);
+    return radius > 0 ? -1 / (log(radius) * sampleRate) : 0;
 }
 
 /// Takes the latest program, if any, and prepares the unheard voice with it.
@@ -396,17 +407,20 @@ static void takeProgram(RAProcessor *processor) {
     next->number = slot->number;
     memset(next->memory, 0, sizeof(next->memory));
     // Filters that start both programs already have the right memory.
-    for (uint32_t index = 0;
-         index < next->program.filterCount && index < active->program.filterCount
-             && isSameFilter(&next->program.filters[index], &active->program.filters[index]);
-         index++) {
+    uint32_t index = 0;
+    while (index < next->program.filterCount && index < active->program.filterCount
+           && isSameFilter(&next->program.filters[index], &active->program.filters[index])) {
         memcpy(next->memory[index], active->memory[index], sizeof(next->memory[index]));
+        index += 1;
     }
-    processor->phase = PhasePreparing;
-    processor->phaseFrames = 0;
-    if (next->program.preamp < processor->level) {
-        rampLevel(processor, next->program.preamp);
+    // Each filter waits for the ones before it, so the times add up.
+    double settling = 0;
+    for (; index < next->program.filterCount; index++) {
+        settling += timeConstant(&next->program.filters[index], processor->sampleRate);
     }
+    startPhase(processor, PhasePreparing,
+               fmin(kLongestWarmUpSeconds,
+                    fmax(kShortestWarmUpSeconds, settling * kSettledTimeConstants)));
 }
 
 static double runFilters(Voice *voice, uint32_t channel, double sample) {
@@ -438,41 +452,26 @@ static void checkMemory(RAProcessor *processor, Voice *voice) {
     }
 }
 
-static void advanceLevel(RAProcessor *processor) {
-    LevelRamp *ramp = &processor->levelRamp;
-    if (ramp->remaining == 0) {
-        return;
-    }
-    ramp->remaining -= 1;
-    processor->level = ramp->remaining == 0 ? ramp->target : processor->level * ramp->ratio;
-}
-
 /// Moves to the next phase when the current one is complete.
 static void advancePhase(RAProcessor *processor) {
-    switch (processor->phase) {
-    case PhaseStable:
-        return;
-    case PhasePreparing:
-        processor->phaseFrames += 1;
-        if (processor->phaseFrames >= processor->warmUpFrames
-            && processor->levelRamp.remaining == 0) {
-            processor->phase = PhaseCrossfading;
-            processor->phaseFrames = 0;
-        }
-        return;
-    case PhaseCrossfading:
-        processor->phaseFrames += 1;
-        if (processor->phaseFrames >= processor->crossfadeFrames) {
-            processor->activeVoice = 1 - processor->activeVoice;
-            processor->phase = PhaseStable;
-            const Voice *active = &processor->voices[processor->activeVoice];
-            // The level rises only after the filters that needed more room are gone.
-            rampLevel(processor, active->program.preamp);
-            atomic_store_explicit(&processor->activeProgram, active->number,
-                                  memory_order_release);
-        }
+    if (processor->phase == PhaseStable) {
         return;
     }
+    processor->phaseFrames += 1;
+    if (processor->phaseFrames < processor->phaseLength) {
+        return;
+    }
+    const Voice *next = &processor->voices[1 - processor->activeVoice];
+    if (processor->phase == PhasePreparing) {
+        const Voice *active = &processor->voices[processor->activeVoice];
+        startPhase(processor, PhaseCrossfading,
+                   next->program.preamp == active->program.preamp
+                       ? kCrossfadeSeconds : kLevelCrossfadeSeconds);
+        return;
+    }
+    processor->activeVoice = 1 - processor->activeVoice;
+    processor->phase = PhaseStable;
+    atomic_store_explicit(&processor->activeProgram, next->number, memory_order_release);
 }
 
 static double advanceFade(RAProcessor *processor, bool audible) {
@@ -508,19 +507,19 @@ static float outputSample(double sample) {
     return fmaxf(-RACeiling, fminf(RACeiling, (float)sample));
 }
 
-static void render(RAProcessor *processor, uint64_t start, const ChannelView input[kChannels],
+/// Returns whether the whole buffer is silent because nothing should play.
+static bool render(RAProcessor *processor, uint64_t start, const ChannelView input[kChannels],
                    const ChannelView output[kChannels]) {
-    const bool audible = atomic_load_explicit(&processor->audible, memory_order_acquire);
-    bool plays = audible;
-    if ((audible || processor->fadePosition > 0) && !originalIsMuted(processor)) {
+    const uint64_t request
+        = atomic_load_explicit(&processor->audibleRequest, memory_order_acquire);
+    bool plays = request & 1;
+    if ((plays || processor->fadePosition > 0) && !originalIsMuted(processor)) {
         // The original may be back already, so there is no time to fade.
         processor->fadePosition = 0;
         plays = false;
     }
-    if (plays) {
-        atomic_store_explicit(&processor->fadedOut, false, memory_order_release);
-    }
-    if (processor->phase == PhaseStable && processor->levelRamp.remaining == 0) {
+    const bool isSilent = !plays && processor->fadePosition == 0;
+    if (processor->phase == PhaseStable) {
         takeProgram(processor);
     }
     uint64_t rejected = 0;
@@ -533,18 +532,21 @@ static void render(RAProcessor *processor, uint64_t start, const ChannelView inp
         Voice *next = &processor->voices[1 - processor->activeVoice];
         const Phase phase = processor->phase;
         const double mix = phase == PhaseCrossfading
-            ? (processor->phaseFrames + 1.0) / processor->crossfadeFrames : 0;
-        const double gain = processor->level * advanceFade(processor, plays);
+            ? (processor->phaseFrames + 1.0) / processor->phaseLength : 0;
+        const double fade = advanceFade(processor, plays);
         double mixed[kChannels];
         for (uint32_t channel = 0; channel < kChannels; channel++) {
             const float sample = cleanSample(
                 input[channel].samples[frame * input[channel].stride], &rejected);
             inputPeak = fmaxf(inputPeak, fabsf(sample));
-            double result = runFilters(active, channel, sample);
+            double result = runFilters(active, channel, sample) * active->program.preamp;
             if (phase != PhaseStable) {
-                result += (runFilters(next, channel, sample) - result) * mix;
+                const double upcoming = runFilters(next, channel, sample) * next->program.preamp;
+                // Each program fits below full scale at its own level, so any mix does too.
+                result = phase == PhaseCrossfading
+                    ? result * (1 - mix) + upcoming * mix : result;
             }
-            mixed[channel] = result * gain;
+            mixed[channel] = result * fade;
         }
         limited += limitFrame(processor, mixed);
         for (uint32_t channel = 0; channel < kChannels; channel++) {
@@ -552,7 +554,6 @@ static void render(RAProcessor *processor, uint64_t start, const ChannelView inp
             output[channel].samples[frame * output[channel].stride] = sample;
             outputPeak = fmaxf(outputPeak, fabsf(sample));
         }
-        advanceLevel(processor);
         advancePhase(processor);
     }
 
@@ -573,8 +574,10 @@ static void render(RAProcessor *processor, uint64_t start, const ChannelView inp
     }
     add(&processor->invalidSamples, rejected);
     add(&processor->limitedFrames, limited);
-    atomic_store_explicit(&processor->fadedOut, processor->fadePosition == 0,
-                          memory_order_release);
+    if (isSilent) {
+        atomic_store_explicit(&processor->silentRequest, request, memory_order_release);
+    }
+    return isSilent;
 }
 
 static void recordFrames(RAProcessor *processor, uint32_t frames) {
@@ -600,8 +603,6 @@ OSStatus RAProcessorIOProc(AudioObjectID device,
     (void)now;
     const uint64_t start = mach_absolute_time();
     RAProcessor *processor = clientData;
-    recordOnce(&processor->firstCallbackTicks, start);
-    atomic_store_explicit(&processor->lastCallbackTicks, start, memory_order_release);
     silence(output);
     // A fault is final, so playback cannot resume before the control thread reacts.
     if (atomic_load_explicit(&processor->stopRequested, memory_order_relaxed)) {
@@ -621,14 +622,20 @@ OSStatus RAProcessorIOProc(AudioObjectID device,
         && outputs[1].frames == outputs[0].frames;
 
     if (usable) {
+        // Another processor may play because this one runs, so only a valid callback counts.
+        recordOnce(&processor->firstCallbackTicks, start);
+        atomic_store_explicit(&processor->lastCallbackTicks, start, memory_order_release);
         const uint32_t frames = outputs[0].frames;
         track(&processor->inputTimeline, inputTime, frames, &processor->inputDiscontinuities);
         track(&processor->outputTimeline, outputTime, frames, &processor->outputDiscontinuities);
-        render(processor, start, inputs, outputs);
+        if (!render(processor, start, inputs, outputs) && !originalIsMuted(processor)) {
+            // The muter failed meanwhile.
+            silence(output);
+            processor->fadePosition = 0;
+        }
         recordFrames(processor, frames);
     } else {
         add(&processor->layoutFaults, 1);
-        atomic_store_explicit(&processor->fadedOut, true, memory_order_release);
         atomic_store_explicit(&processor->stopRequested, true, memory_order_release);
     }
 
