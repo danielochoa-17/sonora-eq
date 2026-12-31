@@ -1,0 +1,221 @@
+@testable import AudioRouting
+import RealtimeAudio
+import XCTest
+
+final class RoutingSessionTests: XCTestCase {
+    private static let output = AudioDevice(
+        uid: "output", name: "Output", kind: .hardware, owner: "com.apple.audio.example",
+        inputStreams: 0
+    )
+    private static let openingSteps = [
+        "create tap 1", "create device 2", "verify clock 2", "add callback 2", "add listener 2",
+        "start 2",
+    ]
+    private static let releaseSteps = [
+        "stop 2", "remove listener 2", "remove callback 2", "destroy device 2", "destroy tap 1",
+    ]
+
+    private let hardware = FakeHardware()
+
+    func testOpensAndReleasesInReverseOrder() throws {
+        let session = try open()
+        XCTAssertEqual(hardware.steps, Self.openingSteps)
+        XCTAssertTrue(session.release().isEmpty)
+        XCTAssertEqual(hardware.steps, Self.openingSteps + Self.releaseSteps)
+        XCTAssertTrue(session.release().isEmpty)
+        XCTAssertEqual(hardware.steps.count, 11)
+        XCTAssertNil(session.read())
+    }
+
+    func testEachFailedStepReleasesTheEarlierOnes() {
+        // How many of the last release steps are needed after each opening step fails.
+        let needed = [0, 1, 2, 2, 3, 4]
+        for (index, step) in Self.openingSteps.enumerated() {
+            let hardware = FakeHardware()
+            hardware.failing = [step]
+            XCTAssertThrowsError(try open(hardware)) { error in
+                guard case SessionOpeningError.failed(let cause) = error else {
+                    return XCTFail("\(step): \(error)")
+                }
+                XCTAssertEqual(cause as? FakeHardware.Failure, .init(step: step))
+            }
+            XCTAssertEqual(
+                hardware.steps,
+                Self.openingSteps[...index] + Self.releaseSteps.suffix(needed[index])
+            )
+        }
+    }
+
+    func testFailedReleaseWhileOpeningIsNotAnOrdinaryFailure() {
+        hardware.failing = ["start 2", "remove callback 2"]
+        XCTAssertThrowsError(try open()) { error in
+            guard case SessionOpeningError.releaseFailed(let failures, _) = error else {
+                return XCTFail("\(error)")
+            }
+            XCTAssertEqual(failures.map(\.step), ["callback"])
+        }
+        // The remaining steps still run.
+        XCTAssertEqual(hardware.steps.suffix(2), ["destroy device 2", "destroy tap 1"])
+    }
+
+    func testChangedConditionsCancelTheSession() {
+        // Before the device starts, and just after.
+        for (allowed, steps) in [
+            (0, Self.openingSteps.dropLast() + Self.releaseSteps.dropFirst()),
+            (1, Self.openingSteps + Self.releaseSteps),
+        ] {
+            let hardware = FakeHardware()
+            var checks = 0
+            XCTAssertThrowsError(try RoutingSession(
+                output: Self.output, hardware: hardware, program: { _ in Self.flat },
+                isCurrent: { checks += 1; return checks <= allowed }
+            )) { error in
+                guard case SessionOpeningError.cancelled = error else {
+                    return XCTFail("\(error)")
+                }
+            }
+            XCTAssertEqual(hardware.steps, Array(steps))
+        }
+    }
+
+    func testRefusesUnsupportedOutputsWithoutMuting() {
+        let microphone = AudioDevice(
+            uid: "headset", name: "Headset", kind: .hardware, owner: "com.apple.audio.example",
+            inputStreams: 1
+        )
+        XCTAssertThrowsError(try RoutingSession(
+            output: microphone, hardware: hardware, program: { _ in Self.flat },
+            isCurrent: { true }
+        )) { assertUnsupported($0, .hasInputs(name: "Headset")) }
+        XCTAssertEqual(hardware.steps, [])
+
+        hardware.layouts = [StreamLayout(inputChannels: [2], outputChannels: [1], streams: [])]
+        XCTAssertThrowsError(try open()) {
+            assertUnsupported($0, .unexpectedStreams(inputChannels: [2], outputChannels: [1]))
+        }
+        XCTAssertEqual(hardware.steps.last, "destroy tap 1")
+    }
+
+    func testWaitsForStreamsWithALimit() throws {
+        let empty = StreamLayout(inputChannels: [], outputChannels: [2], streams: [])
+        hardware.layouts = [empty, empty, FakeHardware.stereo]
+        XCTAssertTrue(try open().release().isEmpty)
+
+        let hardware = FakeHardware()
+        hardware.layouts = [empty]
+        XCTAssertThrowsError(try open(hardware)) { error in
+            guard case SessionOpeningError.failed(let cause) = error else {
+                return XCTFail("\(error)")
+            }
+            XCTAssertEqual(cause as? SessionError, .streamsNotReady)
+        }
+        XCTAssertEqual(hardware.steps.last, "destroy tap 1")
+    }
+
+    func testFirstProgramUsesTheRateOfTheDevice() throws {
+        var rates: [Double] = []
+        let session = try RoutingSession(
+            output: Self.output, hardware: hardware,
+            program: { rates.append($0); return Self.flat }, isCurrent: { true }
+        )
+        XCTAssertEqual(rates, [48_000])
+        XCTAssertTrue(session.release().isEmpty)
+    }
+
+    func testPlaysOnlyAfterTheSecondTapRuns() throws {
+        let session = try open()
+        XCTAssertEqual(hardware.runCallback(0, sample: 0.5), 0)
+        XCTAssertFalse(session.playWhenMuted())
+
+        try session.mute { true }
+        XCTAssertFalse(session.playWhenMuted())
+        XCTAssertEqual(hardware.runCallback(0, sample: 0.5), 0)
+
+        XCTAssertEqual(hardware.runCallback(1, sample: 0.5), 0)
+        XCTAssertTrue(session.playWhenMuted())
+        XCTAssertGreaterThan(hardware.runCallback(0, sample: 0.5), 0)
+        XCTAssertEqual(session.read()?.hasFault, false)
+        XCTAssertTrue(session.release().isEmpty)
+    }
+
+    func testLostMuterIsAFault() throws {
+        let session = try open()
+        try session.mute { true }
+        // Playback without a second tap that runs must never be heard, and ends the session.
+        RAProcessorSetAudible(hardware.processors[0], true)
+        XCTAssertEqual(hardware.runCallback(0, sample: 0.5), 0)
+        XCTAssertEqual(session.read()?.hasFault, true)
+        XCTAssertTrue(session.release().isEmpty)
+    }
+
+    func testReleasesTheMutingTapFirstAndAfterTheFade() throws {
+        let session = try open()
+        try session.mute { true }
+        hardware.runCallback(1, sample: 0.5)
+        XCTAssertTrue(session.playWhenMuted())
+        for _ in 0..<4 { hardware.runCallback(0, sample: 0.5) }
+
+        var last: Float = 1
+        hardware.onWait = { [hardware] in
+            XCTAssertFalse(hardware.steps.contains("stop 4"))
+            last = hardware.runCallback(0, sample: 0.5)
+        }
+        let opened = hardware.steps.count
+        XCTAssertTrue(session.release().isEmpty)
+        XCTAssertEqual(last, 0)
+        XCTAssertEqual(Array(hardware.steps[opened...]), [
+            "stop 4", "remove listener 4", "remove callback 4", "destroy device 4", "destroy tap 3",
+        ] + Self.releaseSteps)
+    }
+
+    func testStoppedCallbacksDoNotBlockTheRelease() throws {
+        let session = try open()
+        try session.mute { true }
+        hardware.runCallback(1, sample: 0.5)
+        XCTAssertTrue(session.playWhenMuted())
+        XCTAssertTrue(session.release().isEmpty)
+        XCTAssertEqual(hardware.steps.last, "destroy tap 1")
+    }
+
+    func testFailedMutingLeavesTheFirstSessionOpen() throws {
+        let session = try open()
+        hardware.failing = ["start 4"]
+        XCTAssertThrowsError(try session.mute { true })
+        XCTAssertEqual(hardware.steps.last, "destroy tap 3")
+        XCTAssertFalse(session.playWhenMuted())
+        XCTAssertNotNil(session.read())
+        XCTAssertTrue(session.release().isEmpty)
+    }
+
+    func testFailedReleaseIsReportedAndTheRestStillRuns() throws {
+        let session = try open()
+        try session.mute { true }
+        hardware.failing = ["stop 4", "destroy tap 1"]
+        XCTAssertEqual(session.release().map(\.step), ["device", "tap"])
+        XCTAssertEqual(hardware.steps.suffix(5), Self.releaseSteps[...])
+    }
+
+    // MARK: - Helpers
+
+    private static let flat: RAProgram = {
+        var program = RAProgram()
+        program.preamp = 1
+        return program
+    }()
+
+    private func open(_ other: FakeHardware? = nil) throws -> RoutingSession {
+        try RoutingSession(
+            output: Self.output, hardware: other ?? hardware, program: { _ in Self.flat },
+            isCurrent: { true }
+        )
+    }
+
+    private func assertUnsupported(
+        _ error: any Error, _ expected: UnsupportedOutput, line: UInt = #line
+    ) {
+        guard case SessionOpeningError.unsupported(let reason) = error else {
+            return XCTFail("\(error)", line: line)
+        }
+        XCTAssertEqual(reason, expected, line: line)
+    }
+}

@@ -1,0 +1,148 @@
+import CoreAudio
+import Darwin
+
+/// Read-only access to the devices and processes of this Mac.
+enum AudioSystem {
+    static let object = AudioObjectID(kAudioObjectSystemObject)
+
+    static func snapshot() throws -> AudioSnapshot {
+        AudioSnapshot(output: try output(), processes: try processes(), ownPID: getpid())
+    }
+
+    /// The default output, or nil if there is none.
+    static func defaultOutput() throws -> AudioObjectID? {
+        let device = try AudioProperty(object, kAudioHardwarePropertyDefaultOutputDevice)
+            .value(AudioObjectID(kAudioObjectUnknown))
+        return device == kAudioObjectUnknown ? nil : device
+    }
+
+    static func processObjects() throws -> [AudioObjectID] {
+        try AudioProperty(object, kAudioHardwarePropertyProcessObjectList).objects()
+    }
+
+    /// The Core Audio object for this process, which the tap must exclude.
+    static func ownProcessObject() throws -> AudioObjectID {
+        var address = AudioProperty(
+            object, kAudioHardwarePropertyTranslatePIDToProcessObject
+        ).address
+        var pid = getpid()
+        var process = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        let operation = "Finding Sonora's own process object"
+        try CoreAudioError.check(
+            AudioObjectGetPropertyData(
+                object, &address, UInt32(MemoryLayout<pid_t>.size), &pid, &size, &process
+            ),
+            operation
+        )
+        // An unknown process is reported without an error status.
+        guard process != kAudioObjectUnknown else {
+            throw CoreAudioError(operation: operation, status: kAudioHardwareBadObjectError)
+        }
+        return process
+    }
+
+    static func channels(
+        of device: AudioObjectID, scope: AudioObjectPropertyScope
+    ) throws -> [Int] {
+        try AudioProperty(
+            device, kAudioDevicePropertyStreamConfiguration, scope: scope
+        ).channelsPerBuffer()
+    }
+
+    /// Hertz.
+    static func sampleRate(of device: AudioObjectID) throws -> Double {
+        try AudioProperty(device, kAudioDevicePropertyNominalSampleRate).value(Float64(0))
+    }
+
+    private static func output() throws -> AudioSnapshot.Output? {
+        guard let device = try defaultOutput() else { return nil }
+        return AudioSnapshot.Output(
+            device: try describe(device, owner: deviceOwners()[device]),
+            sampleRate: try sampleRate(of: device),
+            channels: try channels(of: device, scope: kAudioObjectPropertyScopeOutput)
+        )
+    }
+
+    private static func processes() throws -> [AudioProcess] {
+        let owners = try deviceOwners()
+        return try processObjects().compactMap { process in
+            do {
+                return try describe(process: process, owners: owners)
+            } catch {
+                // A process can end while it is read. One that is still there may be recording.
+                guard try processObjects().contains(process) else { return nil }
+                return AudioProcess(pid: try pid(of: process), input: .unreadable,
+                                    isRunningOutput: false)
+            }
+        }
+    }
+
+    private static func describe(
+        process: AudioObjectID, owners: [AudioObjectID: String]
+    ) throws -> AudioProcess {
+        func isSet(_ selector: AudioObjectPropertySelector) throws -> Bool {
+            try AudioProperty(process, selector).value(UInt32(0)) != 0
+        }
+        let input: AudioProcess.Input
+        if try isSet(kAudioProcessPropertyIsRunningInput) {
+            input = .running(
+                try AudioProperty(
+                    process, kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeInput
+                ).objects().map { device in
+                    do {
+                        return try describe(device, owner: owners[device])
+                    } catch is CoreAudioError {
+                        // An unknown device counts as a microphone.
+                        return nil
+                    }
+                }
+            )
+        } else {
+            input = .idle
+        }
+        return AudioProcess(
+            pid: try pid(of: process), input: input,
+            isRunningOutput: try isSet(kAudioProcessPropertyIsRunningOutput)
+        )
+    }
+
+    private static func pid(of process: AudioObjectID) throws -> pid_t {
+        try AudioProperty(process, kAudioProcessPropertyPID).value(pid_t(0))
+    }
+
+    /// Bundle ID of the plug-in that provides each device.
+    ///
+    /// The creator property of a device is not enough. It names Core Audio even for eqMac's.
+    private static func deviceOwners() throws -> [AudioObjectID: String] {
+        var owners: [AudioObjectID: String] = [:]
+        for plugIn in try AudioProperty(object, kAudioHardwarePropertyPlugInList).objects() {
+            // Core Audio's own plug-in has no device list.
+            let devices = AudioProperty(plugIn, kAudioPlugInPropertyDeviceList)
+            guard devices.exists else { continue }
+            let bundleID = try AudioProperty(plugIn, kAudioPlugInPropertyBundleID).string()
+            for device in try devices.objects() {
+                owners[device] = bundleID
+            }
+        }
+        return owners
+    }
+
+    private static func describe(_ id: AudioObjectID, owner: String?) throws -> AudioDevice {
+        let transport = try AudioProperty(id, kAudioDevicePropertyTransportType).value(UInt32(0))
+        let kind: AudioDevice.Kind = switch transport {
+        case kAudioDeviceTransportTypeVirtual: .virtual
+        case kAudioDeviceTransportTypeAggregate, kAudioDeviceTransportTypeAutoAggregate: .aggregate
+        default: .hardware
+        }
+        return AudioDevice(
+            uid: try AudioProperty(id, kAudioDevicePropertyDeviceUID).string(),
+            name: try AudioProperty(id, kAudioObjectPropertyName).string(),
+            kind: kind,
+            owner: owner,
+            inputStreams: try AudioProperty(
+                id, kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeInput
+            ).objects().count
+        )
+    }
+}
