@@ -177,20 +177,6 @@ final class RealtimeAudioTests: XCTestCase {
         assertSteady(output, amplitude: 0.5, period: 48, tolerance: 0.005)
     }
 
-    /// The new filter needs about 6 s to settle, so a short preparation would lose the bass.
-    func testChangeBetweenNarrowFiltersHasNoDip() throws {
-        let rate = 8000.0
-        let narrow = try RAProgram([(20, 24, 20)], sampleRate: rate)
-        let harness = try ProcessorHarness(narrow, sampleRate: rate)
-        harness.start()
-        let input = sine(20, amplitude: 0.5, count: 80_000, sampleRate: rate)
-        harness.play(input)
-        harness.set(try RAProgram([(20, 24, 19.99)], sampleRate: rate))
-        let output = harness.play(input)
-        XCTAssertEqual(harness.stats.activeProgram, 2)
-        assertSteady(output, amplitude: 0.5, period: 400, tolerance: 0.01)
-    }
-
     private typealias Bands = [(frequency: Double, gain: Double, q: Double)]
 
     /// Mixing the sound of two whole presets makes some of these tones nearly disappear, because
@@ -231,6 +217,10 @@ final class RealtimeAudioTests: XCTestCase {
             ("others removed", [(80, 12, 0.7), (90, 12, 0.7), (100, 12, 10)], [(100, 12, 10)], 100),
             ("wider and reversed", [(1000, 12, 8)], [(1000, -12, 0.5)], 1400),
             ("narrower", [(80, -12, 0.7), (100, -18, 20)], [(80, -12, 6), (100, -18, 20)], 100),
+            ("slightly wider", [(100, 12, 8)], [(100, 12, 7.9)], 100),
+            ("wider at one center", [(95, 12, 0.7)], [(95, 12, 20)], 100),
+            ("wider and weaker", [(1000, -12, 12)], [(1000, -2, 0.5)], 1100),
+            ("one of two removed", [(1000, -2, 0.5), (1000, -12, 12)], [(1000, -12, 12)], 1100),
             ("two moved", [(63, 18, 1.4), (80, 18, 1.4)], [(125, 18, 1.4), (160, 18, 1.4)], 100),
             ("moved a little", [(99, 18, 2), (100, 0, 1)], [(100, 0, 1), (101, 18, 2)], 100),
             ("others stay", [(31, -12, 2)] + kept + [(1000, 20, 2)],
@@ -275,6 +265,26 @@ final class RealtimeAudioTests: XCTestCase {
         harness.set(.flat(level: 0.5))
         harness.play([Float](repeating: 0, count: 15_360))
         XCTAssertEqual(harness.stats.activeProgram, 3)
+    }
+
+    /// The remainder of an old band must go on fading while the next change runs.
+    func testNewProgramDoesNotDelayTheFade() throws {
+        let harness = try ProcessorHarness(RAProgram([(40, 6, 20)]))
+        harness.start()
+        harness.play(sine(40, amplitude: 0.5, count: 96_000))
+        harness.set(.flat())
+        var played = 0
+        while harness.stats.activeProgram == 1, played < 1000 {
+            harness.play(sine(40, amplitude: 0.5, count: 1200), bufferSize: 240)
+            played += 1
+        }
+        harness.set(.flat())
+        let output = harness.play([Float](repeating: 0, count: 14_400))
+        // After 0.2 s, two time constants of the fade. Alone, the band would keep far more.
+        let early = output[..<1200].map(abs).max() ?? 0
+        let late = output[9600..<10_800].map(abs).max() ?? .infinity
+        XCTAssertGreaterThan(early, 0)
+        XCTAssertLessThan(late, early * 0.15)
     }
 
     /// The band that just left comes back, which must not disturb the one that is playing.

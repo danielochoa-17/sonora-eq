@@ -95,10 +95,11 @@ void RAProcessorDestroy(RAProcessor *processor);
 /// Changes to another program without a click or a jump in level. It never waits.
 ///
 /// The gain of each band and the level move in even steps of decibels, over 0.3 s, or up to 2 s
-/// with narrow, low bands. A band with the same frequency continues, and its Q moves as well. Any
+/// with narrow, low bands. A band with the same frequency and Q continues with its new gain. Any
 /// other one appears from 0 dB or leaves to it. In the changes measured with bands up to 12 dB,
 /// every tone stayed within about 1 dB of its old and new level. Moving stronger bands can pass
-/// them by about 3 dB for a moment, and so can changes that would need more than 2 s. The limiter
+/// them by about 3 dB for a moment. Changes that would need more than 2 s can pass them by more:
+/// 6 dB in the most extreme case measured, a 24 dB band at 20 Hz with a Q of 20. The limiter
 /// contains any excess.
 ///
 /// A change that has started is finished before the next one.
