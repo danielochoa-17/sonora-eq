@@ -536,7 +536,9 @@ static void mergeChains(const Chain *active, const RAProgram *program, double sa
     uint32_t index = 0;
     for (uint32_t old = 0; old < active->count; old++) {
         const Stage *source = &active->stages[old];
-        const uint32_t match = findBand(program, index, &source->band);
+        // A band that already left only fades. Bringing it back could displace one that stays.
+        const uint32_t match = source->isLeaving
+            ? program->bandCount : findBand(program, index, &source->band);
         const bool stays = match < program->bandCount;
         for (; stays && index < match; index++) {
             initializeStage(&merged->stages[merged->count], &program->bands[index], 0, sampleRate);

@@ -277,6 +277,31 @@ final class RealtimeAudioTests: XCTestCase {
         XCTAssertEqual(harness.stats.activeProgram, 3)
     }
 
+    /// The band that just left comes back, which must not disturb the one that is playing.
+    func testReturningBandLeavesTheOthersAlone() throws {
+        // Without boosts the level stays, so a tone beside the center of the other band must too.
+        let harness = try ProcessorHarness(RAProgram([(8000, -12, 8)]))
+        harness.start()
+        let tone = sine(1500, amplitude: 0.5, count: 14_880)
+        harness.play(tone)
+        harness.set(try RAProgram([(1000, -24, 1)]))
+        // It stops as soon as the change is over, while the first band still fades.
+        var played = 0
+        while harness.stats.activeProgram == 1, played < 1000 {
+            // Three whole periods, so that the tone goes on without a jump.
+            harness.play(Array(tone[..<96]), bufferSize: 96)
+            played += 1
+        }
+        XCTAssertEqual(harness.stats.activeProgram, 2)
+        harness.set(try RAProgram([(1000, -24, 1), (8000, -12, 8)]))
+        let output = harness.play(sine(1500, amplitude: 0.5, count: 48_000))
+        XCTAssertEqual(harness.stats.activeProgram, 3)
+        let levels = stride(from: 0, to: output.count, by: 480).map {
+            20 * log10(amplitude(output[$0..<$0 + 480]))
+        }
+        XCTAssertEqual(try XCTUnwrap(levels.max()), try XCTUnwrap(levels.min()), accuracy: 0.1)
+    }
+
     /// Bands that leave must not end with a click, even if they ring for seconds.
     func testRemovingANarrowBandLeavesNoJump() throws {
         let harness = try ProcessorHarness(RAProgram([(20, 24, 20)]))
@@ -363,7 +388,7 @@ final class RealtimeAudioTests: XCTestCase {
         XCTAssertEqual(amplitude(changed.play(input).suffix(4800)), expected, accuracy: 1e-4)
     }
 
-    /// This filter would ring for minutes, but it must neither block the control nor end in a click.
+    /// This filter would ring for minutes, but it must not block the control or end in a click.
     func testExtremelyNarrowBandFadesOut() throws {
         let rate = 8000.0
         let narrow = try RAProgram([(3999, 24, 20)], sampleRate: rate)
