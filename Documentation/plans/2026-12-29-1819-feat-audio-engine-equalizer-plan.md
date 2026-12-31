@@ -492,7 +492,7 @@ Tests/
 - **Requirements:** R2, R3, R7, R13, R15, R16
 - **Dependencies:** U6
 - **Files:** `Package.swift`, `Apps/SonoraCLI/`, `Presets/bass-boost.json`, `Tests/PresetManagerTests/`, `Tests/AudioEngineTests/`, `AGENTS.md`, `README.md`, `Documentation/ARCHITECTURE.md`
-- **Approach:** Follow KTD11. Commands cover preset, equalizer on and off, microphone setting, status and stop. Status, and a summary on stop, show the state, reason, output, skipped bands, limiter activity and discontinuities. A documented test option simulates a control-loop hang, as in M1. The program reads the preset file, and `PresetManager` decodes it. The preset uses a wide low boost, and the owner tunes it by ear in U8 within the existing format.
+- **Approach:** Follow KTD11. Commands cover preset, equalizer on and off, microphone setting, status and stop. Status, and a summary on stop, show the state, reason, output, skipped bands, limiter activity, highest output level and discontinuities. A documented test option simulates a control-loop hang, as in M1. The program reads the preset file, and `PresetManager` decodes it. The preset uses a wide low boost, and the owner tunes it by ear in U8 within the existing format.
 - **Patterns to follow:** `Experiments/AudioRouting/run.sh` for the bundle, signature, single instance and forced stop. `Experiments/AudioRouting/test-launcher.py` for launcher checks.
 - **Test scenarios:**
   - The bundled preset decodes, has a positive low-frequency gain and needs a negative applied preamp.
@@ -516,7 +516,7 @@ Tests/
 | S1 Bass preset on speakers, wired headphones and AirPods | The owner hears clearly stronger bass without distortion on both headphones, and playback works on the speakers |
 | S2 Flat preset with a 0 dB preamp compared with Sonora stopped | The owner hears no change in level or tone |
 | S3 Equalizer on and off, and preset changes | No click or jump |
-| S4 Strong preset with loud music | Clipped samples stay at zero |
+| S4 Strong preset with loud music | The highest output level stays below full scale, so no sample is clipped |
 | S5 Switching between all three outputs, and unplugging | The equalizer returns within the limit, without a restart |
 | S6 Rate change | The equalizer returns without a restart |
 | S7 Start with nothing playing, play, pause for a minute and resume | Nothing is muted while waiting. The equalizer starts after playback does. After the pause, music is audible at once and then equalized |

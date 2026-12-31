@@ -42,15 +42,17 @@ At the prompt, spaces in paths need no quotes.
 | `retry` | Request another attempt after failures. |
 | `stop` | Release audio, print the summary and exit. |
 
-Limited frames count stereo frames where the limiter reduced gain. The limiter keeps the output
-below full scale, so there is no count of clipped samples. Input and output discontinuities count breaks in the playback callback's sample timelines. Totals span
+The highest output is the largest sample that was played, where 1 is full scale. Below 1, no
+sample was clipped. Limited frames count stereo frames where the limiter reduced gain. Input and
+output discontinuities count breaks in the playback callback's sample timelines. Totals span
 session changes. Terminal output can include device and preset names. Sonora saves no log
 and never stores or sends audio.
 
 ## Stop and recovery
 
 Control-D on an empty line, Control-C and closing the terminal also request a stop.
-The launcher allows 15 seconds for shutdown before forcing exit. If sound does not return,
+The launcher allows 15 seconds for shutdown, also after `stop`, before forcing exit. If the
+launcher itself ends, Sonora stops. Only one run is possible at a time for each user. If sound does not return,
 force quit SonoraCLI in Activity Monitor and reselect the output in Sound settings.
 Stop testing and report the failure.
 
@@ -60,5 +62,6 @@ end the process after about ten seconds without progress. The launcher has a sep
 25-second limit for this test. Expect an unsuccessful exit without a stop summary.
 
 `python3 Apps/SonoraCLI/test-launcher.py` checks command forwarding, single instance,
-interrupt, EOF, terminal closure and a hang with a signed stand-in that uses no audio.
+interrupts, EOF, terminal closure, output that nobody reads, a suspended app and a hang. It uses
+a signed stand-in without audio.
 It uses real processes and timing and runs separately from `swift test`.

@@ -11,7 +11,7 @@ func statusText(_ report: EngineReport) -> String {
     Preset \(report.presetName.debugDescription), EQ \(report.isEqualizerOn ? "on" : "off"), \
     calls \(report.keepsDuringCalls ? "keep" : "pause")
     Skipped bands \(bands.isEmpty ? "none" : bands)
-    Limited frames \(counters.limitedFrames), \
+    Highest output \(counters.highestOutput) of 1, limited frames \(counters.limitedFrames), \
     input discontinuities \(counters.inputDiscontinuities), \
     output discontinuities \(counters.outputDiscontinuities)\(problem)
     """

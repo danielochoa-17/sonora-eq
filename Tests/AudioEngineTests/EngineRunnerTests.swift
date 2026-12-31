@@ -350,6 +350,7 @@ final class EngineRunnerTests: XCTestCase {
         XCTAssertEqual(summary.counters.limitedFrames, 9)
         XCTAssertEqual(summary.counters.inputDiscontinuities, 1)
         XCTAssertEqual(summary.counters.outputDiscontinuities, 2)
+        XCTAssertEqual(summary.counters.highestOutput, 0.5)
     }
 }
 

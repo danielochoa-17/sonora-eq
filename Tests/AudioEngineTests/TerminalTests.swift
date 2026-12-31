@@ -81,6 +81,8 @@ final class TerminalTests: XCTestCase {
         stats.outputDiscontinuities = 4
         var counters = PlaybackCounters()
         counters.add(stats)
+        counters.record(outputPeak: 0.75)
+        counters.record(outputPeak: 0.5)
         let high = try EqualizerBand(frequency: 16_000, gain: 1, q: 1)
         for state in [EngineStatus.equalizing, .stopped(.requested), .stopped(.releaseFailed)] {
             let text = statusText(EngineReport(
@@ -91,7 +93,8 @@ final class TerminalTests: XCTestCase {
             for field in [
                 state == .equalizing ? "flat at preset level" : "Stopped", "Test", "EQ off",
                 "calls keep",
-                "Output \"A\"", "24000.0 Hz", "16000.0 Hz", "tap", "Limited frames 11",
+                "Output \"A\"", "24000.0 Hz", "16000.0 Hz", "tap",
+                "limited frames 11", "Highest output 0.75 of 1",
                 "input discontinuities 3", "output discontinuities 4",
             ] {
                 XCTAssertTrue(text.contains(field), text)

@@ -94,6 +94,7 @@ final class EngineRunner {
         // Before the reading, because it can be slow and would make the reading old.
         let hasNewLayout = !hasApprovedLayout(session)
         guard let reading = session.read() else { return handle(.time) }
+        totals.record(outputPeak: reading.outputPeak)
         let hasFault = reading.hasFault || hasNewLayout
         if isMuting, !isPlaying, !hasFault, !environment.isStopRequested() {
             isPlaying = session.playWhenMuted()
@@ -350,6 +351,12 @@ public struct PlaybackCounters: Equatable, Sendable {
     public private(set) var limitedFrames: UInt64 = 0
     public private(set) var inputDiscontinuities: UInt64 = 0
     public private(set) var outputDiscontinuities: UInt64 = 0
+    /// Highest linear amplitude that was played. At 1, samples could be clipped.
+    public private(set) var highestOutput: Float = 0
+
+    mutating func record(outputPeak: Float) {
+        highestOutput = max(highestOutput, outputPeak)
+    }
 
     mutating func add(_ stats: RAStats) {
         limitedFrames += stats.limitedFrames

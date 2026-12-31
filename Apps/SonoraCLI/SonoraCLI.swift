@@ -1,6 +1,7 @@
 import AudioEngine
 import Darwin
 import Foundation
+import os
 import PresetManager
 import SharedModels
 
@@ -12,12 +13,17 @@ enum SonoraCLI {
             case .help: print(Arguments.usage)
             case .start(let path, let keeps, let hangs):
                 // Launch Services does not preserve the terminal's working directory.
-                guard let root = ProcessInfo.processInfo.environment["SONORA_ROOT"],
+                let environment = ProcessInfo.processInfo.environment
+                guard let root = environment["SONORA_ROOT"],
+                      let launcher = environment["SONORA_LAUNCHER"].flatMap(pid_t.init),
                       Bundle.main.bundleURL.pathExtension == "app" else {
                     throw InputError.missingLauncher
                 }
                 let directory = URL(fileURLWithPath: root, isDirectory: true)
-                try run(directory, preset: path, keepsDuringCalls: keeps, simulatesHang: hangs)
+                try run(
+                    directory, launcher: launcher, preset: path, keepsDuringCalls: keeps,
+                    simulatesHang: hangs
+                )
             }
         } catch {
             FileHandle.standardError.write(Data("Error: \(errorText(error))\n".utf8))
@@ -31,7 +37,8 @@ enum SonoraCLI {
     }
 
     private static func run(
-        _ root: URL, preset path: String, keepsDuringCalls: Bool, simulatesHang: Bool
+        _ root: URL, launcher: pid_t, preset path: String, keepsDuringCalls: Bool,
+        simulatesHang: Bool
     ) throws {
         let preset = try load(path, in: root)
         let stopped = DispatchSemaphore(value: 0)
@@ -40,15 +47,31 @@ enum SonoraCLI {
             // After a failed release the engine itself must exit with failure.
             if report.status == .stopped(.requested) { stopped.signal() }
         }
+        // The engine forgets a request to stop that comes before its start.
+        let isStopRequested = OSAllocatedUnfairLock(initialState: false)
+        let stop: @Sendable () -> Void = {
+            isStopRequested.withLock { $0 = true }
+            engine.stop()
+        }
         let signals = [SIGINT, SIGTERM, SIGHUP].map { number in
             signal(number, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
-            source.setEventHandler { engine.stop() }
+            source.setEventHandler(handler: stop)
             source.activate()
             return source
         }
+        // Closed input shows this too, but not while a command waits for a slow file.
+        let launcherExit = DispatchSource.makeProcessSource(
+            identifier: launcher, eventMask: .exit, queue: .global()
+        )
+        launcherExit.setEventHandler(handler: stop)
+        launcherExit.activate()
+        // It could have ended before it was observed.
+        if kill(launcher, 0) != 0 { stop() }
+
         writeLine(Command.guide)
         try engine.start(preset: preset, keepsDuringCalls: keepsDuringCalls)
+        if isStopRequested.withLock({ $0 }) { engine.stop() }
         if simulatesHang {
             // Wait for startup, then block the actual control queue so its watchdog must act.
             DispatchQueue.global().asyncAfter(deadline: .now() + 5) {
@@ -59,7 +82,7 @@ enum SonoraCLI {
             }
         }
         DispatchQueue.global().async { readCommands(engine, in: root) }
-        withExtendedLifetime(signals) { stopped.wait() }
+        withExtendedLifetime((signals, launcherExit)) { stopped.wait() }
     }
 
     private static func readCommands(_ engine: AudioEngine, in root: URL) {

@@ -2,8 +2,10 @@
 """Build a local bundle and keep the terminal attached until Sonora exits."""
 
 import fcntl
+import math
 import os
 from pathlib import Path
+import plistlib
 import select
 import shutil
 import signal
@@ -18,6 +20,8 @@ WORK = ROOT / ".build/sonora"
 APP = WORK / "Sonora.app"
 EXECUTABLE = APP / "Contents/MacOS/SonoraCLI"
 GRACE = 15  # Longer than the engine watchdog, in seconds.
+LATE_LAUNCH = 3  # Seconds.
+PRINT_LIMIT = 1 << 20  # Bytes that wait for the terminal.
 
 
 def processes():
@@ -54,20 +58,31 @@ def supervise(arguments, folder):
         signal.signal(number, interrupt)
     launcher = subprocess.Popen([
         "open", "-n", "-W", "--stdin", commands, "--stdout", reports, "--stderr", reports,
-        "--env", f"SONORA_ROOT={ROOT}", APP, "--args", *arguments,
+        "--env", f"SONORA_ROOT={ROOT}", "--env", f"SONORA_LAUNCHER={os.getpid()}",
+        APP, "--args", *arguments,
     ], start_new_session=True)
     # The simulated hang has its own outer limit if the watchdog itself fails.
-    deadline = time.monotonic() + 25 if "--simulate-hang" in arguments else None
-    ready = stopped = False
-    pending = b""
-    partial = b""
+    deadline = time.monotonic() + 25 if "--simulate-hang" in arguments else math.inf
+    ready = stopped = signaled = False
+    pending = b""  # Commands for the app.
+    typed = b""  # The unfinished line of the owner.
+    partial = b""  # The unfinished line of the app.
+    unprinted = b""
     while True:
         # The first message proves the app has opened stdin. Closing it earlier can
         # strand a late launch waiting for a writer.
         inputs = [reader]
         if ready and writer is not None and not pending:
             inputs.append(0)
-        readable, writable, _ = select.select(inputs, [writer] if pending else [], [], 0.2)
+        outputs = ([writer] if pending else []) + ([1] if unprinted else [])
+        readable, writable, _ = select.select(inputs, outputs, [], 0.2)
+        if 1 in writable:
+            try:
+                # A writable pipe takes this much without blocking.
+                unprinted = unprinted[os.write(1, unprinted[:select.PIPE_BUF]):]
+            except OSError:
+                interrupted = True
+                unprinted = b""
         if reader in readable:
             data = os.read(reader, 65536)
             ready = True
@@ -75,41 +90,60 @@ def supervise(arguments, folder):
             partial = lines.pop()
             # open -W reports launch success even after a crash or watchdog exit.
             stopped |= "Stopped — stop requested.".encode() in lines
-            try:
-                os.write(1, data)
-            except OSError:
-                interrupted = True
+            # A terminal that stops reading must block neither the app nor this loop.
+            unprinted = (unprinted + data)[:PRINT_LIMIT]
         elif launcher.poll() is not None and not any(processes()):
-            return 0 if stopped and launcher.returncode == 0 else 1
+            if 1 not in writable:
+                return 0 if stopped and launcher.returncode == 0 else 1
 
+        ended = False
         if 0 in readable:
             try:
                 pending = os.read(0, 4096)
             except OSError:
                 interrupted = True
-        if writable:
+            ended = not pending
+            lines = (typed + pending).split(b"\n")
+            typed = lines.pop()
+            if any(line.strip() == b"stop" for line in lines):
+                deadline = min(deadline, time.monotonic() + GRACE)
+        if writer in writable:
             pending = pending[os.write(writer, pending):]
-        if interrupted and deadline is None:
-            deadline = time.monotonic() + GRACE
-        if ready and writer is not None and (interrupted or (0 in readable and not pending)):
+        if interrupted:
+            deadline = min(deadline, time.monotonic() + GRACE)
+        if ready and writer is not None and (interrupted or ended):
             os.close(writer)
             writer = None
             pending = b""
-            deadline = time.monotonic() + GRACE
-            if interrupted:
-                signal_app(signal.SIGINT)
-        if deadline is not None and time.monotonic() >= deadline:
-            signal_app(signal.SIGKILL)
+            deadline = min(deadline, time.monotonic() + GRACE)
+        if ready and interrupted and not signaled:
+            signaled = True
+            signal_app(signal.SIGINT)
+        if time.monotonic() >= deadline:
             if launcher.poll() is None:
                 launcher.kill()
                 launcher.wait()
+            force_exit()
             sys.exit("Sonora did not stop in time. Forced shutdown.")
+
+
+def force_exit():
+    # Launch Services can still start the app after open ends, so watch for a while.
+    quiet_since = time.monotonic()
+    while time.monotonic() - quiet_since < LATE_LAUNCH:
+        if any(processes()):
+            signal_app(signal.SIGKILL)
+            quiet_since = time.monotonic()
+        time.sleep(0.1)
 
 
 def main(arguments):
     os.chdir(ROOT)
     WORK.mkdir(parents=True, exist_ok=True)
-    with (WORK / "lock").open("w") as lock:
+    # Shared by every checkout, because two equalizers would both change the system audio.
+    identifier = plistlib.loads((SOURCE / "Info.plist").read_bytes())["CFBundleIdentifier"]
+    caches = Path.home() / "Library/Caches"
+    with (caches / f"{identifier}.lock").open("w") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
