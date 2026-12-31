@@ -11,6 +11,7 @@ Sources live in `Packages/<Module>` and tests in `Tests/<Module>Tests`.
 | `SonoraDSP` | Parameter math, filter coefficients and headroom for a preset | `SharedModels` |
 | `RealtimeAudio` | C audio callback: filters, preset changes, fades and limiter. It opens no device | none |
 | `AudioRouting` | Output rules, audio conditions, process taps and sessions | `RealtimeAudio` |
+| `AudioEngine` | Decides when to equalize, step aside, retry or stop, and runs the session | `AudioRouting`, `RealtimeAudio`, `SharedModels`, `SonoraDSP` |
 | `PresetManager` | Versioned JSON encoding and decoding of presets | `SharedModels` |
 
 ```mermaid
@@ -18,6 +19,10 @@ graph TD
     PresetManager --> SharedModels
     SonoraDSP --> SharedModels
     AudioRouting --> RealtimeAudio
+    AudioEngine --> AudioRouting
+    AudioEngine --> RealtimeAudio
+    AudioEngine --> SharedModels
+    AudioEngine --> SonoraDSP
 ```
 
 ## Dependency direction
@@ -32,7 +37,6 @@ These do not exist yet. Each one is created when its first real code is written.
 
 | Module | Intended responsibility |
 | --- | --- |
-| `AudioEngine` | States, recovery, and the link between routing and DSP |
 | `AudioMonitoring` | Levels and engine health |
 | `Apps/SonoraApp` | SwiftUI application |
 
@@ -57,7 +61,7 @@ Open questions:
 
 ## Known limitations
 
-- There is no application target. `AudioRouting` has not run with real taps yet. Only the
+- There is no application target. `AudioRouting` and `AudioEngine` have not run with real taps yet. Only the
   experiment has.
 - `PresetManager` converts data only. It does not read or write files.
 - Band and preamp ranges are provisional until the equalizer plays audio. Narrowing them
