@@ -88,15 +88,16 @@ final class FakeHardware: SessionHardware {
 
     func wait(seconds: Double) { onWait() }
 
-    /// Runs one stereo callback of 512 frames, as the device would. Returns the first sample.
+    /// Runs one stereo callback of 512 frames, as the device would. Without an input buffer, the
+    /// callback finds a layout that it does not support. Returns the last sample.
     @discardableResult
-    func runCallback(_ index: Int, sample: Float) -> Float {
+    func runCallback(_ index: Int, sample: Float, inputBuffers: UInt32 = 1) -> Float {
         var input = [Float](repeating: sample, count: 1024)
         var output = input
         let size = UInt32(1024 * MemoryLayout<Float>.size)
         input.withUnsafeMutableBytes { inputBytes in
             output.withUnsafeMutableBytes { outputBytes in
-                var inputs = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
+                var inputs = AudioBufferList(mNumberBuffers: inputBuffers, mBuffers: AudioBuffer(
                     mNumberChannels: 2, mDataByteSize: size, mData: inputBytes.baseAddress
                 ))
                 var outputs = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(

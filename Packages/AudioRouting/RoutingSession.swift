@@ -85,8 +85,9 @@ public final class RoutingSession {
                     silent.preamp = 1
                     return silent
                 },
-                // The closure of the caller could release this session or mute from it.
-                isCurrent: { try isCurrent() && isOpen && self.muter == nil }
+                // The closure of the caller could release this session or mute from it. After a
+                // fault nothing could play, so the original must not be muted.
+                isCurrent: { try isCurrent() && isOpen && self.muter == nil && !hasFault }
             )
         } catch SessionOpeningError.releaseFailed(let failures, let cause) {
             // The original may stay muted, so a later release must not look like a success.
@@ -103,7 +104,7 @@ public final class RoutingSession {
     ///
     /// - Returns: Whether the equalized audio was allowed to play.
     public func playWhenMuted() -> Bool {
-        guard isOpen, let muter,
+        guard isOpen, !hasFault, let muter,
               RAProcessorReadStats(muter.processor).firstCallbackTicks != 0 else { return false }
         RAProcessorSetAudible(keeper.processor, true)
         return true
@@ -127,10 +128,15 @@ public final class RoutingSession {
             muting: muter.map { RAProcessorReadStats($0.processor) },
             inputPeak: peaks.input,
             outputPeak: peaks.output,
-            hasFault: RAProcessorStopRequested(keeper.processor)
-                || RAProcessorMuterLost(keeper.processor)
-                || muter.map { RAProcessorStopRequested($0.processor) } ?? false
+            hasFault: hasFault
         )
+    }
+
+    /// Whether a callback stopped for good. Use it only while the session is open.
+    private var hasFault: Bool {
+        RAProcessorStopRequested(keeper.processor)
+            || RAProcessorMuterLost(keeper.processor)
+            || muter.map { RAProcessorStopRequested($0.processor) } ?? false
     }
 
     /// Whether both devices still have the streams that were approved.
