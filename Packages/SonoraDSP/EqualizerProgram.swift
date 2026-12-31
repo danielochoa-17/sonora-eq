@@ -9,7 +9,8 @@ public struct EqualizerProgram: Equatable, Sendable {
     /// Gain in dB before the filters. It is the preset's value, or less if the combined peak of
     /// the filters needs more room below full scale.
     public let preamp: Double
-    /// Bands at or too close to half the sample rate, which this rate cannot apply.
+    /// Bands that this sample rate cannot apply: at half of it or above, or so close to that limit
+    /// or to 0 that rounding would distort the filter.
     public let skippedBands: [EqualizerBand]
 
     /// - Parameter sampleRate: In hertz.

@@ -13,14 +13,15 @@ permission. See the [proof results](../M2-AUDIO-ENGINE.md).
 ## Decisions
 
 1. **Use a private process tap and the physical output in one private aggregate device.** The
-   output sets the clock. The tap excludes Sonora and mutes the original only while it is read.
+   output sets the clock. The tap excludes Sonora and does not mute. Decision 3 explains how the
+   original is muted.
 2. **Play only on an output that is accepted as physical.** Devices from Apple plug-ins are
    accepted unless they report a virtual or aggregate transport. Known virtual plug-ins are always
    refused. Any other owner needs confirmation. Transport type and creator are not enough: eqMac's
    device passes both checks. No property proves that a device is physical.
 3. **Confirm capture before muting.** A session that does not mute confirms that sound arrives and
-   keeps running. A second private tap and aggregate device then mute the original, and Sonora
-   plays only while that second device keeps running. If it stops, or captures no sound within two
+   keeps running. A second private tap and aggregate device then mute the original, only while
+   that tap is read. Sonora plays only while that second device keeps running. If it stops, or captures no sound within two
    seconds, Sonora goes silent.
 4. **Never play captured audio after an unexpected change.** A new stream layout, format, rate or
    output means silence first and then a new start.

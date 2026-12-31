@@ -29,9 +29,9 @@ These do not exist yet. Each one is created when its first real code is written.
 
 | Module | Intended responsibility |
 | --- | --- |
-| `AudioCapture` | Obtain system audio |
-| `AudioRouting` | Select and manage output devices |
-| `AudioEngine` | Connect capture, DSP and output |
+| `RealtimeAudio` | C audio callback: filters, crossfade and limiter |
+| `AudioRouting` | Output devices, process taps and audio sessions |
+| `AudioEngine` | States, recovery, and the link between routing and DSP |
 | `AudioMonitoring` | Levels and engine health |
 | `Apps/SonoraApp` | SwiftUI application |
 
@@ -58,7 +58,7 @@ Open questions:
 
 - There is no application target. The only audio code is an experiment.
 - `PresetManager` converts data only. It does not read or write files.
-- Band and preamp ranges are provisional until the DSP engine exists. Narrowing them
+- Band and preamp ranges are provisional until the equalizer plays audio. Narrowing them
   later would reject existing presets and needs a new schema version.
 - `EqualizerBand` allows up to 20 kHz. At low sample rates that can exceed the Nyquist
   limit, which `SonoraDSP` reports when the sample rate is known.

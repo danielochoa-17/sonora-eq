@@ -10,6 +10,9 @@ import SharedModels
 struct CombinedPeak {
     /// Largest amount in dB by which the result can exceed the real peak.
     static let tolerance = 0.05
+    /// Room in dB for what rounding adds to the response of real filters. It is about four times
+    /// the most that 32 bands can add.
+    static let roundingAllowance = 0.001
     /// Distance beyond the outer centers after which every filter is at 0 dB.
     private static let margin = 40.0
 
@@ -50,7 +53,8 @@ struct CombinedPeak {
         }
     }
 
-    /// The highest gain in dB, never below the real one. It is at least 0, because the filters do
+    /// The highest gain in dB, never below the real one, even with rounded coefficients. It is at
+    /// least 0, because the filters do
     /// not change the lowest and highest frequencies.
     var decibels: Double {
         let centers = shapes.map(\.center)
@@ -72,7 +76,7 @@ struct CombinedPeak {
             pending.append((interval.lower, middle))
             pending.append((middle, interval.upper))
         }
-        return max(limit, found)
+        return max(limit, found) + Self.roundingAllowance
     }
 
     private func gain(at position: Double) -> Double {
