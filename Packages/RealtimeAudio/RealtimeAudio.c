@@ -22,6 +22,10 @@ static const double kSettledTimeConstants = 4.6;
 static const double kCrossfadeSeconds = 0.02;
 /// Used instead of the crossfade above when the two programs have different levels.
 static const double kLevelCrossfadeSeconds = 0.3;
+/// Lowest cosine of the phase between two programs that are mixed directly. At 60 degrees, a tone
+/// dips by 1.25 dB halfway.
+static const double kLowestPhaseCosine = 0.5;
+enum { kPhaseChecks = 64 };
 static const double kFadeSeconds = 0.02;
 static const double kLimiterReleaseSeconds = 0.2;
 /// 18 dB above full scale. Real audio can exceed full scale a little.
@@ -57,6 +61,9 @@ typedef enum {
     /// The next voice runs unheard until its filters settle.
     PhasePreparing,
     PhaseCrossfading,
+    /// Used instead of a direct crossfade when the two programs would cancel each other.
+    PhaseFadingToFlat,
+    PhaseFadingFromFlat,
 } Phase;
 
 typedef struct {
@@ -361,10 +368,11 @@ static bool originalIsMuted(const RAProcessor *processor) {
         = atomic_load_explicit(&processor->muterMaximumAge, memory_order_relaxed);
     const uint64_t signalLimit
         = atomic_load_explicit(&processor->muterSignalLimit, memory_order_relaxed);
+    // Read before the times of the muter. A signal that arrives during this check is then in time.
+    const uint64_t now = mach_absolute_time();
     const uint64_t last = atomic_load_explicit(&muter->lastCallbackTicks, memory_order_acquire);
     const uint64_t first = atomic_load_explicit(&muter->firstCallbackTicks, memory_order_relaxed);
     const uint64_t signal = atomic_load_explicit(&muter->firstSignalTicks, memory_order_relaxed);
-    const uint64_t now = mach_absolute_time();
     return RAIsWithin(last, now, maximumAge)
         && RAIsWithin(first, signal != 0 ? signal : now, signalLimit)
         && !atomic_load_explicit(&muter->stopRequested, memory_order_acquire);
@@ -384,7 +392,7 @@ static float cleanSample(float sample, float *peak, uint64_t *rejected) {
         return sample;
     }
     *rejected += 1;
-    return isfinite(sample) ? copysignf(kHighestInput, sample) : 0;
+    return 0;
 }
 
 static bool isSameFilter(const RAFilter *first, const RAFilter *second) {
@@ -465,6 +473,48 @@ static void checkMemory(RAProcessor *processor, Voice *voice) {
     }
 }
 
+/// Multiplies a complex response by that of a filter, without the scale of its denominator.
+static void applyResponse(const RAFilter *filter, double cosine, double sine, double value[2]) {
+    // z^-1 is (cosine, -sine), and z^-2 is its square.
+    const double cosine2 = cosine * cosine - sine * sine;
+    const double sine2 = 2 * sine * cosine;
+    const double upReal = filter->b0 + filter->b1 * cosine + filter->b2 * cosine2;
+    const double upImaginary = -(filter->b1 * sine + filter->b2 * sine2);
+    const double downReal = 1 + filter->a1 * cosine + filter->a2 * cosine2;
+    const double downImaginary = -(filter->a1 * sine + filter->a2 * sine2);
+    // Multiplying by the conjugate gives the same phase as dividing.
+    const double real = upReal * downReal + upImaginary * downImaginary;
+    const double imaginary = upImaginary * downReal - upReal * downImaginary;
+    const double product[2] = {
+        value[0] * real - value[1] * imaginary, value[0] * imaginary + value[1] * real,
+    };
+    // Only the phase matters, and without this the size could overflow.
+    const double size = hypot(product[0], product[1]);
+    value[0] = size > 0 ? product[0] / size : value[0];
+    value[1] = size > 0 ? product[1] / size : value[1];
+}
+
+/// Whether some tone would nearly disappear halfway through a direct crossfade.
+static bool wouldCancel(const RAProgram *first, const RAProgram *second) {
+    for (uint32_t check = 0; check < kPhaseChecks; check++) {
+        // Spread evenly in pitch over about 11 octaves, up to near half the sample rate.
+        const double angle = 3.1 * pow(2, -11.0 * check / kPhaseChecks);
+        const double cosine = cos(angle), sine = sin(angle);
+        double responses[2][2] = {{1, 0}, {1, 0}};
+        for (uint32_t index = 0; index < first->filterCount; index++) {
+            applyResponse(&first->filters[index], cosine, sine, responses[0]);
+        }
+        for (uint32_t index = 0; index < second->filterCount; index++) {
+            applyResponse(&second->filters[index], cosine, sine, responses[1]);
+        }
+        if (responses[0][0] * responses[1][0] + responses[0][1] * responses[1][1]
+            < kLowestPhaseCosine) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /// Moves to the next phase when the current one is complete.
 static void advancePhase(RAProcessor *processor) {
     if (processor->phase == PhaseStable) {
@@ -477,9 +527,16 @@ static void advancePhase(RAProcessor *processor) {
     const Voice *next = &processor->voices[1 - processor->activeVoice];
     if (processor->phase == PhasePreparing) {
         const Voice *active = &processor->voices[processor->activeVoice];
-        startPhase(processor, PhaseCrossfading,
+        startPhase(processor,
+                   wouldCancel(&active->program, &next->program)
+                       ? PhaseFadingToFlat : PhaseCrossfading,
                    next->program.preamp == active->program.preamp
                        ? kCrossfadeSeconds : kLevelCrossfadeSeconds);
+        return;
+    }
+    if (processor->phase == PhaseFadingToFlat) {
+        processor->phase = PhaseFadingFromFlat;
+        processor->phaseFrames = 0;
         return;
     }
     processor->activeVoice = 1 - processor->activeVoice;
@@ -544,8 +601,8 @@ static void render(RAProcessor *processor, uint64_t start, const ChannelView inp
         Voice *active = &processor->voices[processor->activeVoice];
         Voice *next = &processor->voices[1 - processor->activeVoice];
         const Phase phase = processor->phase;
-        const double mix = phase == PhaseCrossfading
-            ? (processor->phaseFrames + 1.0) / processor->phaseLength : 0;
+        const double progress = (processor->phaseFrames + 1.0) / processor->phaseLength;
+        const double flatLevel = fmin(active->program.preamp, next->program.preamp);
         const double fade = advanceFade(processor, plays);
         double mixed[kChannels];
         for (uint32_t channel = 0; channel < kChannels; channel++) {
@@ -555,8 +612,21 @@ static void render(RAProcessor *processor, uint64_t start, const ChannelView inp
             if (phase != PhaseStable) {
                 const double upcoming = runFilters(next, channel, sample) * next->program.preamp;
                 // Each program fits below full scale at its own level, so any mix does too.
-                result = phase == PhaseCrossfading
-                    ? result * (1 - mix) + upcoming * mix : result;
+                const double flat = sample * flatLevel;
+                switch (phase) {
+                case PhaseStable:
+                case PhasePreparing:
+                    break;
+                case PhaseCrossfading:
+                    result += (upcoming - result) * progress;
+                    break;
+                case PhaseFadingToFlat:
+                    result += (flat - result) * progress;
+                    break;
+                case PhaseFadingFromFlat:
+                    result = flat + (upcoming - flat) * progress;
+                    break;
+                }
             }
             mixed[channel] = result * fade;
         }

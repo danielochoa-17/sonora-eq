@@ -92,8 +92,9 @@ void RAProcessorDestroy(RAProcessor *processor);
 /// several seconds for very narrow filters at low frequencies. A change that needs more than 10 s
 /// is dropped if a newer one arrives.
 ///
-/// The old and new sound are mixed for 20 ms, or 300 ms if their levels differ. Strong filters
-/// shift the phase, so tones between two very different programs can dip during that time.
+/// The old and new sound are mixed for 20 ms, or 300 ms if their levels differ. Filters shift
+/// the phase, so two very different programs could cancel some tones. They are then mixed through
+/// an unfiltered sound, which takes twice as long. Extreme programs can still dip a little.
 ///
 /// A program that has not started is replaced, so the last request wins. Returns the number that
 /// `activeProgram` will reach, or 0 if the program is invalid.

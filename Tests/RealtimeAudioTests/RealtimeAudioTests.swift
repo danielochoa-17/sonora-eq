@@ -176,6 +176,30 @@ final class RealtimeAudioTests: XCTestCase {
         assertSteady(output, amplitude: Float(before), period: 48, tolerance: 0.07)
     }
 
+    /// Reversing these ten bands turns the phase of 700 Hz around, so a direct mix loses 27 dB.
+    func testReversingACommonPresetDoesNotLoseATone() throws {
+        let frequencies = [31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16_000.0]
+        let bands = frequencies.map { (frequency: $0, gain: $0 <= 500 ? 6.0 : -6, q: 1.0) }
+        let input = sine(700, amplitude: 0.5, count: 48_000)
+        let harness = try ProcessorHarness(RAProgram(bands))
+        harness.start()
+        let before = amplitude(harness.play(input).suffix(4800))
+        harness.set(try RAProgram(bands.map { ($0.frequency, -$0.gain, $0.q) }))
+        let output = harness.play(input)
+        XCTAssertEqual(harness.stats.activeProgram, 2)
+        let after = amplitude(output.suffix(4800))
+        for start in stride(from: 0, to: output.count, by: 480) {
+            // Seven periods of the tone.
+            let level = amplitude(output[start..<start + 480])
+            XCTAssertGreaterThan(20 * log10(level / min(before, after)), -3.5)
+        }
+        // A sine moves by at most its amplitude times its angle per sample. Mixing adds little.
+        let highest = Double(output.map(abs).max() ?? .infinity)
+        XCTAssertLessThan(
+            Double(largestStep(output)), highest * 2 * .pi * 700 / 48_000 * 1.05
+        )
+    }
+
     /// This filter needs almost two minutes of audio to settle.
     func testVerySlowProgramIsHeardOnlyWhenSettled() throws {
         let rate = 8000.0
