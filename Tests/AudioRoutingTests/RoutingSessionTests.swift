@@ -167,7 +167,9 @@ final class RoutingSessionTests: XCTestCase {
 
     func testFaultWhileTheSecondTapStartsCancelsMuting() throws {
         let session = try open()
-        hardware.onStart = { [unowned hardware] in hardware.runCallback(1, sample: 0.5, inputBuffers: 0) }
+        hardware.onStart = { [unowned hardware] in
+            hardware.runCallback(1, sample: 0.5, inputBuffers: 0)
+        }
         XCTAssertThrowsError(try session.mute { true }) { error in
             guard case SessionOpeningError.cancelled = error else { return XCTFail("\(error)") }
         }
