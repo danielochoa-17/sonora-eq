@@ -15,6 +15,10 @@ final class RoutingSessionTests: XCTestCase {
         "stop 2", "remove listener 2", "remove callback 2", "destroy device 2", "destroy tap 1",
     ]
 
+    private static let muterReleaseSteps = [
+        "stop 4", "remove listener 4", "remove callback 4", "destroy device 4", "destroy tap 3",
+    ]
+
     private let hardware = FakeHardware()
 
     func testOpensAndReleasesInReverseOrder() throws {
@@ -89,7 +93,10 @@ final class RoutingSessionTests: XCTestCase {
         )) { assertUnsupported($0, .hasInputs(name: "Headset")) }
         XCTAssertEqual(hardware.steps, [])
 
-        hardware.layouts = [StreamLayout(inputChannels: [2], outputChannels: [1], streams: [])]
+        hardware.layouts = [StreamLayout(
+            inputChannels: [2], outputChannels: [1], inputStreams: [.stereo(1)],
+            outputStreams: [.stereo(2)]
+        )]
         XCTAssertThrowsError(try open()) {
             assertUnsupported($0, .unexpectedStreams(inputChannels: [2], outputChannels: [1]))
         }
@@ -97,12 +104,18 @@ final class RoutingSessionTests: XCTestCase {
     }
 
     func testWaitsForStreamsWithALimit() throws {
-        let empty = StreamLayout(inputChannels: [], outputChannels: [2], streams: [])
-        hardware.layouts = [empty, empty, FakeHardware.stereo]
+        let empty = StreamLayout(
+            inputChannels: [], outputChannels: [2], inputStreams: [], outputStreams: [.stereo(2)]
+        )
+        // The channels can appear before the streams, whose format is then unknown.
+        let unknown = StreamLayout(
+            inputChannels: [2], outputChannels: [2], inputStreams: [], outputStreams: [.stereo(2)]
+        )
+        hardware.layouts = [empty, unknown, FakeHardware.stereo]
         XCTAssertTrue(try open().release().isEmpty)
 
         let hardware = FakeHardware()
-        hardware.layouts = [empty]
+        hardware.layouts = [unknown]
         XCTAssertThrowsError(try open(hardware)) { error in
             guard case SessionOpeningError.failed(let cause) = error else {
                 return XCTFail("\(error)")
@@ -113,12 +126,13 @@ final class RoutingSessionTests: XCTestCase {
     }
 
     func testFirstProgramUsesTheRateOfTheDevice() throws {
+        hardware.rate = 44_100
         var rates: [Double] = []
         let session = try RoutingSession(
             output: Self.output, hardware: hardware,
             program: { rates.append($0); return Self.flat }, isCurrent: { true }
         )
-        XCTAssertEqual(rates, [48_000])
+        XCTAssertEqual(rates, [44_100])
         XCTAssertTrue(session.release().isEmpty)
     }
 
@@ -163,18 +177,41 @@ final class RoutingSessionTests: XCTestCase {
         let opened = hardware.steps.count
         XCTAssertTrue(session.release().isEmpty)
         XCTAssertEqual(last, 0)
-        XCTAssertEqual(Array(hardware.steps[opened...]), [
-            "stop 4", "remove listener 4", "remove callback 4", "destroy device 4", "destroy tap 3",
-        ] + Self.releaseSteps)
+        XCTAssertEqual(Array(hardware.steps[opened...]), Self.muterReleaseSteps + Self.releaseSteps)
     }
 
-    func testStoppedCallbacksDoNotBlockTheRelease() throws {
+    func testStoppedCallbacksReleaseTheirSessionFirst() throws {
         let session = try open()
         try session.mute { true }
         hardware.runCallback(1, sample: 0.5)
         XCTAssertTrue(session.playWhenMuted())
+        hardware.runCallback(0, sample: 0.5)
+        let opened = hardware.steps.count
+        // It could go on during the release and play over the original.
         XCTAssertTrue(session.release().isEmpty)
-        XCTAssertEqual(hardware.steps.last, "destroy tap 1")
+        XCTAssertEqual(Array(hardware.steps[opened...]), Self.releaseSteps + Self.muterReleaseSteps)
+    }
+
+    func testDroppedSessionGivesTheOriginalBack() throws {
+        var session: RoutingSession? = try open()
+        try session?.mute { true }
+        let opened = hardware.steps.count
+        session = nil
+        XCTAssertEqual(
+            Set(hardware.steps[opened...]), Set(Self.releaseSteps + Self.muterReleaseSteps)
+        )
+    }
+
+    func testReleaseWhileMutingCancelsTheSecondTap() throws {
+        let session = try open()
+        XCTAssertThrowsError(try session.mute {
+            XCTAssertTrue(session.release().isEmpty)
+            return true
+        }) { error in
+            guard case SessionOpeningError.cancelled = error else { return XCTFail("\(error)") }
+        }
+        XCTAssertFalse(hardware.steps.contains("start 4"))
+        XCTAssertEqual(hardware.steps.last, "destroy tap 3")
     }
 
     func testFailedMutingLeavesTheFirstSessionOpen() throws {
@@ -191,8 +228,11 @@ final class RoutingSessionTests: XCTestCase {
         let session = try open()
         try session.mute { true }
         hardware.failing = ["stop 4", "destroy tap 1"]
+        let opened = hardware.steps.count
         XCTAssertEqual(session.release().map(\.step), ["device", "tap"])
-        XCTAssertEqual(hardware.steps.suffix(5), Self.releaseSteps[...])
+        XCTAssertEqual(Array(hardware.steps[opened...]), Self.muterReleaseSteps + Self.releaseSteps)
+        // A second call must not look like a success.
+        XCTAssertEqual(session.release().map(\.step), ["device", "tap"])
     }
 
     // MARK: - Helpers

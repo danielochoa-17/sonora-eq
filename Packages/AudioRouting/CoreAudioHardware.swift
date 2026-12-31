@@ -57,24 +57,12 @@ struct CoreAudioHardware: SessionHardware {
     }
 
     func layout(of device: AudioObjectID) throws -> StreamLayout {
-        let scopes = [kAudioObjectPropertyScopeInput, kAudioObjectPropertyScopeOutput]
-        let streams = try scopes.flatMap { scope in
-            try AudioProperty(device, kAudioDevicePropertyStreams, scope: scope).objects()
-        }
+        let input = kAudioObjectPropertyScopeInput, output = kAudioObjectPropertyScopeOutput
         return StreamLayout(
-            inputChannels: try AudioSystem.channels(of: device, scope: scopes[0]),
-            outputChannels: try AudioSystem.channels(of: device, scope: scopes[1]),
-            streams: try streams.map { stream in
-                let format = try AudioProperty(stream, kAudioStreamPropertyVirtualFormat)
-                    .value(AudioStreamBasicDescription())
-                return StreamLayout.Stream(
-                    id: stream, sampleRate: format.mSampleRate,
-                    channels: format.mChannelsPerFrame,
-                    isFloat32: format.mFormatID == kAudioFormatLinearPCM
-                        && format.mFormatFlags & kAudioFormatFlagIsFloat != 0
-                        && format.mBitsPerChannel == 32
-                )
-            }
+            inputChannels: try AudioSystem.channels(of: device, scope: input),
+            outputChannels: try AudioSystem.channels(of: device, scope: output),
+            inputStreams: try AudioSystem.streams(of: device, scope: input),
+            outputStreams: try AudioSystem.streams(of: device, scope: output)
         )
     }
 

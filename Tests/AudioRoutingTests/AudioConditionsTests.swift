@@ -39,9 +39,10 @@ final class AudioConditionsTests: XCTestCase {
 
     func testStreamsNeedAnUnambiguousStereoPair() throws {
         func layout(_ input: [Int], _ output: [Int], isFloat: Bool = true) -> StreamLayout {
-            StreamLayout(inputChannels: input, outputChannels: output, streams: [
-                StreamLayout.Stream(id: 1, sampleRate: 48_000, channels: 2, isFloat32: isFloat),
-            ])
+            StreamLayout(
+                inputChannels: input, outputChannels: output, inputStreams: [.stereo(1)],
+                outputStreams: [.stereo(2, isFloat32: isFloat)]
+            )
         }
         let pair = try layout([2], [1, 1]).route()
         XCTAssertEqual([pair.outputLeft.buffer, pair.outputRight.buffer], [0, 1])
@@ -90,11 +91,11 @@ final class AudioConditionsTests: XCTestCase {
     func testEventsDescribeWhatChanged() {
         func snapshot(
             _ name: String? = "A", rate: Double = 48_000, microphone: Bool = false,
-            playing: Bool = false
+            playing: Bool = false, stream: AudioStream = .stereo(1)
         ) -> AudioSnapshot {
             AudioSnapshot(
                 output: name.map {
-                    .init(device: device($0), sampleRate: rate, channels: [2])
+                    .init(device: device($0), sampleRate: rate, channels: [2], streams: [stream])
                 },
                 isMicrophoneInUse: microphone, isOtherOutputRunning: playing
             )
@@ -105,6 +106,7 @@ final class AudioConditionsTests: XCTestCase {
         XCTAssertEqual(snapshot("B", rate: 44_100).events(since: base), [.outputChanged])
         XCTAssertEqual(snapshot(nil).events(since: base), [.outputChanged])
         XCTAssertEqual(snapshot(rate: 24_000).events(since: base), [.formatChanged])
+        XCTAssertEqual(snapshot(stream: .stereo(2)).events(since: base), [.formatChanged])
         XCTAssertEqual(snapshot(playing: true).events(since: base), [.playbackStarted])
         XCTAssertEqual(base.events(since: snapshot(playing: true)), [.playbackStopped])
         XCTAssertEqual(base.events(since: snapshot(microphone: true)), [.microphoneStopped])

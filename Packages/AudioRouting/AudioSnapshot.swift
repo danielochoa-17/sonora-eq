@@ -6,11 +6,16 @@ public struct AudioSnapshot: Equatable, Sendable {
         public let sampleRate: Double
         /// Channel count of each output buffer.
         public let channels: [Int]
+        /// Two sets of streams can have the same channels.
+        public let streams: [AudioStream]
 
-        public init(device: AudioDevice, sampleRate: Double, channels: [Int]) {
+        public init(
+            device: AudioDevice, sampleRate: Double, channels: [Int], streams: [AudioStream]
+        ) {
             self.device = device
             self.sampleRate = sampleRate
             self.channels = channels
+            self.streams = streams
         }
     }
 
@@ -66,4 +71,6 @@ public enum AudioEvent: Equatable, Sendable {
     case playbackStarted
     case playbackStopped
     case wake
+    /// Core Audio started again, so no earlier tap or device works.
+    case serviceRestarted
 }

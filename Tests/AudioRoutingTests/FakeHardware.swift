@@ -9,13 +9,15 @@ final class FakeHardware: SessionHardware {
     }
 
     static let stereo = StreamLayout(
-        inputChannels: [2], outputChannels: [2],
-        streams: [StreamLayout.Stream(id: 1, sampleRate: 48_000, channels: 2, isFloat32: true)]
+        inputChannels: [2], outputChannels: [2], inputStreams: [.stereo(1)],
+        outputStreams: [.stereo(2)]
     )
 
     /// Steps in order, such as "start 2". Taps and devices are numbered together from 1.
     private(set) var steps: [String] = []
     var failing: Set<String> = []
+    /// Hertz.
+    var rate = 48_000.0
     var layouts: [StreamLayout] = [stereo]
     private(set) var processors: [OpaquePointer] = []
     /// Called whenever the session waits, in place of real time.
@@ -56,7 +58,7 @@ final class FakeHardware: SessionHardware {
         try perform("verify clock \(device)")
     }
 
-    func sampleRate(of device: AudioObjectID) throws -> Double { 48_000 }
+    func sampleRate(of device: AudioObjectID) throws -> Double { rate }
 
     func addCallback(to device: AudioObjectID, processor: OpaquePointer) throws -> CallbackHandle {
         try perform("add callback \(device)")
@@ -110,5 +112,14 @@ final class FakeHardware: SessionHardware {
             }
         }
         return output[1023]
+    }
+}
+
+extension AudioStream {
+    static func stereo(_ id: AudioObjectID, isFloat32: Bool = true) -> AudioStream {
+        AudioStream(
+            id: id, sampleRate: 48_000, channels: 2, bytesPerFrame: 8,
+            flags: kAudioFormatFlagsNativeFloatPacked, isFloat32: isFloat32
+        )
     }
 }

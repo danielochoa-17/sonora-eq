@@ -31,6 +31,7 @@ public final class RoutingSession {
     private let keeper: TapReader
     private var muter: TapReader?
     private var isOpen = true
+    private var releaseFailures: [ReleaseFailure] = []
 
     /// Hertz.
     public var sampleRate: Double { keeper.sampleRate }
@@ -78,7 +79,8 @@ public final class RoutingSession {
                 silent.preamp = 1
                 return silent
             },
-            isCurrent: isCurrent
+            // The closure of the caller could release this session or mute from it.
+            isCurrent: { try isCurrent() && isOpen && self.muter == nil }
         )
         self.muter = muter
         RAProcessorRequireMuter(
@@ -126,12 +128,13 @@ public final class RoutingSession {
         return try keeper.hasApprovedLayout() && muter?.hasApprovedLayout() ?? true
     }
 
-    /// Fades out, gives the original audio back and releases everything.
+    /// Fades out, gives the original audio back and releases everything. Later calls return the
+    /// same result.
     ///
     /// - Returns: The steps that failed. If there are any, no other session may open, because the
     ///   original audio may stay muted until this process ends.
     public func release() -> [ReleaseFailure] {
-        guard isOpen else { return [] }
+        guard isOpen else { return releaseFailures }
         isOpen = false
         RAProcessorSetAudible(keeper.processor, false)
         // A stopped device never confirms silence, so the wait has a limit.
@@ -140,7 +143,12 @@ public final class RoutingSession {
                 hardware.wait(seconds: Self.silencePollSeconds)
             }
         }
-        let failures = (muter?.release() ?? []) + keeper.release()
+        // Usually the original returns first. If this session could still be heard, it stops first,
+        // because both would play at once.
+        let failures = muter == nil || RAProcessorIsSilent(keeper.processor)
+            ? (muter?.release() ?? []) + keeper.release()
+            : keeper.release() + (muter?.release() ?? [])
+        releaseFailures = failures
         // The first callback reads the memory of the second one. If any of them could still run,
         // neither is freed.
         if failures.isEmpty {
@@ -151,7 +159,8 @@ public final class RoutingSession {
     }
 
     deinit {
-        assert(!isOpen, "Release a session before dropping it, so that failures are not lost")
+        // Without this, the original would stay muted. Only an explicit release reports failures.
+        _ = release()
     }
 }
 

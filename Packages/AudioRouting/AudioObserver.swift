@@ -15,6 +15,13 @@ public final class AudioObserver: @unchecked Sendable {
         public let events: [AudioEvent]
     }
 
+    /// Core Audio can give the ID of an object that ended to a new one, so the ID is not enough.
+    private struct ObservedObject: Hashable {
+        let id: AudioObjectID
+        /// The UID of a device or the PID of a process.
+        let identity: String
+    }
+
     private typealias Property = (AudioObjectPropertySelector, AudioObjectPropertyScope)
 
     private static let systemProperties = [
@@ -26,6 +33,10 @@ public final class AudioObserver: @unchecked Sendable {
         (kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal),
         (kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeOutput),
         (kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput),
+        (kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput),
+    ]
+    private static let streamProperties: [Property] = [
+        (kAudioStreamPropertyVirtualFormat, kAudioObjectPropertyScopeGlobal),
     ]
     private static let processProperties: [Property] = [
         (kAudioProcessPropertyIsRunningInput, kAudioObjectPropertyScopeGlobal),
@@ -34,20 +45,24 @@ public final class AudioObserver: @unchecked Sendable {
     ]
     /// A device that is being removed can fail while it is read.
     private static let retrySeconds = 0.25
+    /// Its value on `queue` is the observer that the queue belongs to.
+    private static let owner = DispatchSpecificKey<ObjectIdentifier>()
 
     private let queue = DispatchQueue(label: "sonora.audio-observer")
     private let report: @Sendable (Result<Update, any Error>) -> Void
     private var last: AudioSnapshot?
     private var systemListeners: [Listener] = []
     /// By object, so that only new outputs and processes get a listener.
-    private var objectListeners: [AudioObjectID: [Listener]] = [:]
+    private var objectListeners: [ObservedObject: [Listener]] = [:]
     private var wakeListener: WakeListener?
     private var isReadPending = false
 
-    /// - Parameter report: Receives each change, on a private queue. After a failed reading it
+    /// - Parameter report: Receives each change, on a private queue. It may call `stop`, but must
+    ///   not wait for a thread that could be calling this observer. After a failed reading it
     ///   receives the error, and the reading is repeated until it works.
     public init(report: @escaping @Sendable (Result<Update, any Error>) -> Void) {
         self.report = report
+        queue.setSpecific(key: Self.owner, value: ObjectIdentifier(self))
     }
 
     /// Starts to observe.
@@ -55,16 +70,19 @@ public final class AudioObserver: @unchecked Sendable {
     /// - Returns: The conditions at the start. Later changes are compared with them.
     /// - Throws: `CoreAudioError`.
     public func start() throws -> AudioSnapshot {
-        try queue.sync {
-            // The listeners come first, so that no change falls between them and the reading.
-            systemListeners = try Self.systemProperties.map {
-                try listen(to: AudioProperty(AudioSystem.object, $0))
+        try onQueue {
+            do {
+                // The listeners come first, so that no change falls between them and the reading.
+                let isComplete = try updateListeners()
+                wakeListener = try WakeListener(queue: queue) { [weak self] in self?.wake() }
+                let snapshot = try AudioSystem.snapshot()
+                last = snapshot
+                if !isComplete { scheduleReading(after: Self.retrySeconds) }
+                return snapshot
+            } catch {
+                clear()
+                throw error
             }
-            try updateObjectListeners()
-            wakeListener = try WakeListener(queue: queue) { [weak self] in self?.wake() }
-            let snapshot = try AudioSystem.snapshot()
-            last = snapshot
-            return snapshot
         }
     }
 
@@ -74,12 +92,22 @@ public final class AudioObserver: @unchecked Sendable {
     }
 
     public func stop() {
-        queue.sync {
-            last = nil
-            wakeListener = nil
-            objectListeners = [:]
-            systemListeners = []
+        onQueue { clear() }
+    }
+
+    private func clear() {
+        last = nil
+        wakeListener = nil
+        objectListeners = [:]
+        systemListeners = []
+    }
+
+    /// Runs at once if the caller is already on the queue, where waiting for it would never end.
+    private func onQueue<Value>(_ body: () throws -> Value) rethrows -> Value {
+        if DispatchQueue.getSpecific(key: Self.owner) == ObjectIdentifier(self) {
+            return try body()
         }
+        return try queue.sync(execute: body)
     }
 
     private func listen(to property: AudioProperty) throws -> Listener {
@@ -100,9 +128,10 @@ public final class AudioObserver: @unchecked Sendable {
     private func readChanges() {
         guard let earlier = last else { return }
         do {
-            try updateObjectListeners()
+            let isComplete = try updateListeners()
             let snapshot = try AudioSystem.snapshot()
             last = snapshot
+            if !isComplete { scheduleReading(after: Self.retrySeconds) }
             let events = snapshot.events(since: earlier)
             if !events.isEmpty { report(.success(Update(snapshot: snapshot, events: events))) }
         } catch {
@@ -112,27 +141,70 @@ public final class AudioObserver: @unchecked Sendable {
     }
 
     private func wake() {
+        reportInterruption(.wake)
+    }
+
+    /// Core Audio forgets every listener when it starts again.
+    private func serviceRestarted() {
+        systemListeners = []
+        objectListeners = [:]
+        reportInterruption(.serviceRestarted)
+    }
+
+    private func reportInterruption(_ event: AudioEvent) {
         guard let last else { return }
-        report(.success(Update(snapshot: last, events: [.wake])))
+        report(.success(Update(snapshot: last, events: [event])))
         scheduleReading(after: 0)
     }
 
-    private func updateObjectListeners() throws {
-        var needed: [AudioObjectID: [(AudioObjectPropertySelector, AudioObjectPropertyScope)]] = [:]
-        for process in try AudioSystem.processObjects() {
-            needed[process] = Self.processProperties
+    /// - Returns: Whether everything is observed. An object that is ending cannot be, and neither
+    ///   can one that is not ready yet, so another reading must follow.
+    private func updateListeners() throws -> Bool {
+        if systemListeners.isEmpty {
+            let restart = AudioProperty(
+                AudioSystem.object, kAudioHardwarePropertyServiceRestarted
+            )
+            systemListeners = try Self.systemProperties.map {
+                try listen(to: AudioProperty(AudioSystem.object, $0))
+            } + [Listener(restart, queue: queue) { [weak self] in self?.serviceRestarted() }]
         }
-        if let output = try AudioSystem.defaultOutput() { needed[output] = Self.outputProperties }
+        var isComplete = true
+        var needed: [ObservedObject: [Property]] = [:]
+        for process in try AudioSystem.processObjects() {
+            isComplete = try unlessGone {
+                let pid = try AudioSystem.pid(of: process)
+                needed[ObservedObject(id: process, identity: "\(pid)")] = Self.processProperties
+            } && isComplete
+        }
+        if let output = try AudioSystem.defaultOutput() {
+            isComplete = try unlessGone {
+                let uid = try AudioSystem.uid(of: output)
+                needed[ObservedObject(id: output, identity: uid)] = Self.outputProperties
+                for stream in try AudioSystem.streamObjects(
+                    of: output, scope: kAudioObjectPropertyScopeOutput
+                ) {
+                    needed[ObservedObject(id: stream, identity: uid)] = Self.streamProperties
+                }
+            } && isComplete
+        }
         objectListeners = objectListeners.filter { needed[$0.key] != nil }
         for (object, properties) in needed where objectListeners[object] == nil {
-            do {
+            isComplete = try unlessGone {
                 objectListeners[object] = try properties.map {
-                    try listen(to: AudioProperty(object, $0.0, scope: $0.1))
+                    try listen(to: AudioProperty(object.id, $0.0, scope: $0.1))
                 }
-            } catch let error as CoreAudioError where error.status == kAudioHardwareBadObjectError {
-                // It ended meanwhile, and the change of the list causes another reading.
-                continue
-            }
+            } && isComplete
+        }
+        return isComplete
+    }
+
+    /// - Returns: False if Core Audio does not know the object that `body` uses.
+    private func unlessGone(_ body: () throws -> Void) throws -> Bool {
+        do {
+            try body()
+            return true
+        } catch let error as CoreAudioError where error.status == kAudioHardwareBadObjectError {
+            return false
         }
     }
 }

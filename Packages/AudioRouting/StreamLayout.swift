@@ -1,23 +1,31 @@
 import CoreAudio
 import RealtimeAudio
 
+/// Identity and format of one stream, to detect a replacement with the same channels.
+public struct AudioStream: Equatable, Sendable {
+    let id: AudioObjectID
+    /// Hertz.
+    let sampleRate: Double
+    let channels: UInt32
+    let bytesPerFrame: UInt32
+    /// The flags of Core Audio, such as whether the channels are interleaved.
+    let flags: AudioFormatFlags
+    let isFloat32: Bool
+}
+
 /// Streams that an aggregate device passes to the callback.
 struct StreamLayout: Equatable, Sendable {
-    /// Identity and format of one stream, to detect a replacement with the same channels.
-    struct Stream: Equatable, Sendable {
-        let id: AudioObjectID
-        /// Hertz.
-        let sampleRate: Double
-        let channels: UInt32
-        let isFloat32: Bool
-    }
-
     /// Channel count of each buffer.
     let inputChannels: [Int]
     let outputChannels: [Int]
-    let streams: [Stream]
+    let inputStreams: [AudioStream]
+    let outputStreams: [AudioStream]
 
-    var isReady: Bool { !inputChannels.isEmpty && !outputChannels.isEmpty }
+    /// The channels and streams of a new device can appear one after the other.
+    var isReady: Bool {
+        !inputChannels.isEmpty && !outputChannels.isEmpty
+            && !inputStreams.isEmpty && !outputStreams.isEmpty
+    }
 
     /// - Throws: `UnsupportedOutput` unless the input is only a stereo tap, and the output starts
     ///   with a stereo pair.
@@ -29,7 +37,9 @@ struct StreamLayout: Equatable, Sendable {
                 inputChannels: inputChannels, outputChannels: outputChannels
             )
         }
-        guard streams.allSatisfy(\.isFloat32) else { throw UnsupportedOutput.unexpectedFormat }
+        guard (inputStreams + outputStreams).allSatisfy(\.isFloat32) else {
+            throw UnsupportedOutput.unexpectedFormat
+        }
         return RARoute(
             inputBufferCount: UInt32(inputChannels.count),
             outputBufferCount: UInt32(outputChannels.count),

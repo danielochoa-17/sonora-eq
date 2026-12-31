@@ -50,17 +50,47 @@ enum AudioSystem {
         ).channelsPerBuffer()
     }
 
+    static func streamObjects(
+        of device: AudioObjectID, scope: AudioObjectPropertyScope
+    ) throws -> [AudioObjectID] {
+        try AudioProperty(device, kAudioDevicePropertyStreams, scope: scope).objects()
+    }
+
+    static func streams(
+        of device: AudioObjectID, scope: AudioObjectPropertyScope
+    ) throws -> [AudioStream] {
+        try streamObjects(of: device, scope: scope).map { stream in
+            let format = try AudioProperty(stream, kAudioStreamPropertyVirtualFormat)
+                .value(AudioStreamBasicDescription())
+            return AudioStream(
+                id: stream, sampleRate: format.mSampleRate, channels: format.mChannelsPerFrame,
+                bytesPerFrame: format.mBytesPerFrame, flags: format.mFormatFlags,
+                isFloat32: format.mFormatID == kAudioFormatLinearPCM
+                    && format.mFormatFlags & kAudioFormatFlagIsFloat != 0
+                    && format.mBitsPerChannel == 32
+            )
+        }
+    }
+
+    static func uid(of device: AudioObjectID) throws -> String {
+        try AudioProperty(device, kAudioDevicePropertyDeviceUID).string()
+    }
+
     /// Hertz.
     static func sampleRate(of device: AudioObjectID) throws -> Double {
         try AudioProperty(device, kAudioDevicePropertyNominalSampleRate).value(Float64(0))
     }
 
     private static func output() throws -> AudioSnapshot.Output? {
-        guard let device = try defaultOutput() else { return nil }
+        // A device that was just disconnected can stay the default for a moment.
+        guard let device = try defaultOutput(),
+              try AudioProperty(device, kAudioDevicePropertyDeviceIsAlive).value(UInt32(0)) != 0
+        else { return nil }
         return AudioSnapshot.Output(
             device: try describe(device, owner: deviceOwners()[device]),
             sampleRate: try sampleRate(of: device),
-            channels: try channels(of: device, scope: kAudioObjectPropertyScopeOutput)
+            channels: try channels(of: device, scope: kAudioObjectPropertyScopeOutput),
+            streams: try streams(of: device, scope: kAudioObjectPropertyScopeOutput)
         )
     }
 
@@ -70,10 +100,11 @@ enum AudioSystem {
             do {
                 return try describe(process: process, owners: owners)
             } catch {
-                // A process can end while it is read. One that is still there may be recording.
+                // A process can end while it is read. One that is still there may be recording, and
+                // playing too: otherwise a failed reading would look like the end of playback.
                 guard try processObjects().contains(process) else { return nil }
                 return AudioProcess(pid: try pid(of: process), input: .unreadable,
-                                    isRunningOutput: false)
+                                    isRunningOutput: true)
             }
         }
     }
@@ -107,7 +138,7 @@ enum AudioSystem {
         )
     }
 
-    private static func pid(of process: AudioObjectID) throws -> pid_t {
+    static func pid(of process: AudioObjectID) throws -> pid_t {
         try AudioProperty(process, kAudioProcessPropertyPID).value(pid_t(0))
     }
 
@@ -136,7 +167,7 @@ enum AudioSystem {
         default: .hardware
         }
         return AudioDevice(
-            uid: try AudioProperty(id, kAudioDevicePropertyDeviceUID).string(),
+            uid: try uid(of: id),
             name: try AudioProperty(id, kAudioObjectPropertyName).string(),
             kind: kind,
             owner: owner,
