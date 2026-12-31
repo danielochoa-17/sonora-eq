@@ -36,7 +36,7 @@ swift test
 
 - [Architecture](Documentation/ARCHITECTURE.md): modules, dependencies, limitations
 - [ADR-0001](Documentation/ADR/ADR-0001-project-foundation.md): foundation decisions
-- [ADR-0002](Documentation/ADR/ADR-0002-audio-routing.md): proposed audio routing design
+- [ADR-0002](Documentation/ADR/ADR-0002-audio-routing.md): accepted audio routing design
 - [Contributing](CONTRIBUTING.md): roles, branches, pull requests, standards
 - [AGENTS.md](AGENTS.md): rules for coding agents
 

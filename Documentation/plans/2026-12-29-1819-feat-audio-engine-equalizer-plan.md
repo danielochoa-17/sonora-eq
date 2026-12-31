@@ -112,7 +112,7 @@ stateDiagram-v2
     [*] --> Checking
     Checking --> Equalizing: capture confirmed
     Checking --> Checking: no signal, permission may be missing
-    Checking --> Unchanged: unsupported output
+    Checking --> Unchanged: unsupported output, or capture keeps failing
     Unchanged --> Checking: output changes, wake, owner request or timed retry
     Equalizing --> Checking: output, rate or wake changes, or only silence arrives
     Equalizing --> SteppedAside: microphone in use, default setting
@@ -208,7 +208,7 @@ This plan covers the engine and the basic equalizer. The list below is the curre
 ### Key Technical Decisions
 
 - KTD1. **Keep the M1 routing design, pending the U2 evidence.** One private aggregate device holds a private global tap and the default physical output, with the output as clock. If AirPods break it, the owner decides the next step before any production code exists. Governs R1, R9.
-- KTD2. **Confirm capture with an unmuted tap, then rebuild with a muting one.** Sonora plays silence while it confirms, so the original is heard only once. Signal must hold for one second first, so a short notification does not mute anything. While there is no signal, Sonora stays in Checking, shows the permission hint and reopens the unmuted session from time to time, in case permission was granted. The second tap uses `mutedWhenTapped`, the only mode whose recovery after a kill was tested in M1. Changing the mute mode of a live tap could shorten the gap but is untested. U2 tests it only if the owner rejects the rebuild gap, and it replaces the rebuild only if recovery after a kill still passes. (session-settled: user-approved — chosen over relying on permission detection: Apple documents none, so Sonora waits for real audio and says permission may be missing.) Governs R6.
+- KTD2. **Confirm capture with an unmuted tap, then mute with a second one.** (Changed after U2, accepted by the owner with ADR-0002: the first session keeps running, and a second private tap and aggregate device mute the original. The callback of the first one goes silent if the second one stops or captures no sound within 2 s. Rebuilding with one muting tap is the fallback if the second device fails on speakers or wired headphones.) Sonora plays silence while it confirms, so the original is heard only once. Signal must hold for one second first, so a short notification does not mute anything. While there is no signal, Sonora stays in Checking, shows the permission hint and reopens the unmuted session from time to time, in case permission was granted. The second tap uses `mutedWhenTapped`, the only mode whose recovery after a kill was tested in M1. Changing the mute mode of a live tap could shorten the gap but is untested. U2 tests it only if the owner rejects the rebuild gap, and it replaces the rebuild only if recovery after a kill still passes. (session-settled: user-approved — chosen over relying on permission detection: Apple documents none, so Sonora waits for real audio and says permission may be missing.) Governs R6.
 - KTD3. **Use one recovery path for every interruption.** Output, rate, wake, microphone, lost capture and stalled callbacks all release the whole session, wait for events to settle, and return to Checking. Releasing first gives the original back while Sonora decides. One developer reports taps that turn silent mid-session and recover only after a full rebuild. Coalescing also handles a call on AirPods, which can change the microphone, output and rate together. If any step that releases a muting session fails, the original could stay muted while the engine looks healthy. Sonora then reports the step and ends its process, and never opens another session. Governs R7, R10, R11, R19.
 - KTD4. **Pause recovery when it keeps failing.** A failed attempt is any session, confirming or muting, that does not open, or a muting session that ends within 30 seconds for an unplanned reason. An owner request, a microphone, a change to a different output, and silence after at least 5 seconds of sound do not count, because they are normal use. Waiting for playback or permission does not count either. After three in a row, Sonora stays Unchanged with a reason. It tries once more after 60 seconds. If that attempt also fails, it waits until the output becomes a different device, the Mac wakes or the owner asks. Those events also allow an earlier attempt. Thirty seconds of uninterrupted equalizing reset the count. This also stops a loop in which opening Sonora itself changes the AirPods. Governs R7, R8.
 - KTD5. **Play only a stream proven to be the tap.** The M1 rule stays: refuse a device whose own input streams are present. If AirPods have them, U2 tests a request for zero input channels for that device in the aggregate. The output is accepted only if the resulting layout holds nothing but the tap. U5 adopts this only if U2 proves it. Governs R8, R14.
@@ -262,9 +262,8 @@ sequenceDiagram
     E->>R: open unmuted session, output silence
     R->>M: tap and aggregate
     M-->>E: signal arrives
-    E->>R: release
-    E->>R: open muting session
-    M-->>E: signal arrives
+    E->>R: open a second session that mutes
+    M-->>E: its first callback runs
     E->>R: fade in the preset
     M-->>E: output, rate, wake or microphone event
     E->>R: silence and release
@@ -287,6 +286,7 @@ sequenceDiagram
 | Hint that permission may be missing | 5 s of silence while another process runs output | Playback may also be paused, so it is only a hint |
 | Preset crossfade | 20 ms | Short, without a click |
 | Level change between presets | 300 ms | Smooth, not a jump |
+| Signal in the second session after its first callback | 2 s | Otherwise the original may still be audible |
 | Stalled callback | 2 s without a call after the device starts | Well below the hang limit, so the session is rebuilt first |
 | Warm-up of new filters before a crossfade | 100 ms | Avoids a brief loss of bass |
 | Control loop hang | 10 s | Bluetooth calls into Core Audio can be slow |

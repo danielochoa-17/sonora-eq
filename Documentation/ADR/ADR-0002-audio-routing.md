@@ -1,13 +1,14 @@
 # ADR-0002: Audio routing
 
-- Status: Proposed
+- Status: Accepted by the project owner on 2026-12-31
 - Date: 2026-12-27
 
 ## Context
 
 Sonora must sit between applications and the physical output. M1 tested whether that is possible
 without installing anything. The evidence is in the
-[feasibility report](../M1-AUDIO-ROUTING-FEASIBILITY.md).
+[feasibility report](../M1-AUDIO-ROUTING-FEASIBILITY.md). M2 repeated it with AirPods and without
+permission. See the [proof results](../M2-AUDIO-ENGINE.md).
 
 ## Decisions
 
@@ -17,16 +18,26 @@ without installing anything. The evidence is in the
    accepted unless they report a virtual or aggregate transport. Known virtual plug-ins are always
    refused. Any other owner needs confirmation. Transport type and creator are not enough: eqMac's
    device passes both checks. No property proves that a device is physical.
-3. **Never play captured audio after an unexpected change.** A new stream layout, format, rate or
+3. **Confirm capture before muting.** A session that does not mute confirms that sound arrives and
+   keeps running. A second private tap and aggregate device then mute the original, and Sonora
+   plays only while that second device keeps running. If it stops, or captures no sound within two
+   seconds, Sonora goes silent.
+4. **Never play captured audio after an unexpected change.** A new stream layout, format, rate or
    output means silence first and then a new start.
-4. **Write the audio callback in C, or another language without hidden allocation or locks.**
-5. **Do not install a virtual audio driver.** Reconsider only if an output that Sonora must support
+5. **Write the audio callback in C, or another language without hidden allocation or locks.**
+6. **Do not install a virtual audio driver.** Reconsider only if an output that Sonora must support
    cannot work with a tap.
 
 ## Conditions
 
-- Missing permission must be detected before the original audio is muted.
-- Support for macOS 14.2, Bluetooth, HDMI and external interfaces needs its own evidence.
+- The second device must be tested on the built-in speakers and wired headphones. It has only run
+  on one pair of AirPods. If it fails there, use one muting session after the confirming one, which
+  worked on all three outputs.
+- Sleep and wake, and a real call, must pass before M2 closes.
+- Callbacks that stop must release the session. In one proof they stopped for about 17 s while the
+  original was muted.
+- Support for macOS 14.2, HDMI, external interfaces and other Bluetooth devices needs its own
+  evidence.
 - Permission and routing must be tested with a real signing identity and distribution format.
 
 ## Consequences

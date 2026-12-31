@@ -192,7 +192,7 @@ not tested.
 ## Recommendation
 
 Adopt the private aggregate device with a process tap as the routing design, under the conditions
-in the summary. [ADR-0002](ADR/ADR-0002-audio-routing.md) proposes this decision. Do not install a
+in the summary. [ADR-0002](ADR/ADR-0002-audio-routing.md) records this decision. Do not install a
 driver unless one of the untested outputs shows that this design cannot work.
 
 ## Next validation
