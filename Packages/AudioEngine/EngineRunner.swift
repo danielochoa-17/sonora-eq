@@ -22,6 +22,9 @@ struct EngineEnvironment {
     var snapshot: () throws -> AudioSnapshot
     /// Whether another thread asked the engine to stop.
     var isStopRequested: () -> Bool
+    /// Runs the closure and returns its result, or false if a stop was requested. No request can
+    /// arrive in between, so nothing starts to play after one.
+    var unlessStopRequested: (() -> Bool) -> Bool
     /// Tells the watchdog that a call that can be slow ended. Several can follow each other.
     var recordProgress: () -> Void
     var open: (
@@ -38,7 +41,7 @@ final class EngineRunner {
     /// Shorter than the time that the model waits for events to settle, so that it then decides
     /// with fresh conditions.
     private static let refreshSeconds = 0.4
-    /// While a session is open, in case the observer stopped working.
+    /// In case the observer stopped working.
     private static let routineRefreshSeconds = 1.0
 
     private let environment: EngineEnvironment
@@ -93,15 +96,26 @@ final class EngineRunner {
         let hasNewLayout = !hasApprovedLayout(session)
         guard let reading = session.read() else { return handle(.time) }
         let hasFault = reading.hasFault || hasNewLayout
-        if isMuting, !isPlaying, !hasFault, !environment.isStopRequested() {
-            isPlaying = session.playWhenMuted()
-        }
+        // Before the reading is handled, because that can open a tap that was not checked yet.
+        let canPlay = isMuting && !isPlaying
         handle(.reading(EngineModel.Reading(
             hasSignal: reading.inputPeak >= RASignalThreshold,
             hasFault: hasFault,
             captureCallbacks: reading.capture.callbacks,
             mutingCallbacks: reading.muting?.callbacks
         )))
+        if canPlay { play() }
+    }
+
+    /// Plays only if the conditions still hold now, because no notification may have arrived yet.
+    private func play() {
+        do {
+            guard try isCurrent() else { return handle(.conditions(conditions)) }
+            guard let session else { return }
+            isPlaying = environment.unlessStopRequested { session.playWhenMuted() }
+        } catch {
+            reportFailedReading(error)
+        }
     }
 
     /// The observer read other conditions.
@@ -159,11 +173,8 @@ final class EngineRunner {
 
     private func refreshConditions() {
         guard let time = refreshTime else {
-            if conditions != observed {
-                scheduleRefresh()
-            } else if session != nil {
-                scheduleRefresh(after: Self.routineRefreshSeconds)
-            }
+            let isObserved = conditions == observed
+            scheduleRefresh(after: isObserved ? Self.routineRefreshSeconds : Self.refreshSeconds)
             return
         }
         guard environment.now() >= time else { return }
@@ -180,6 +191,8 @@ final class EngineRunner {
     }
 
     private func readConditions() throws -> AudioSnapshot {
+        // Another slow call can come just before.
+        environment.recordProgress()
         defer { environment.recordProgress() }
         return try environment.snapshot()
     }

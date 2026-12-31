@@ -326,6 +326,48 @@ final class EngineModelTests: XCTestCase {
         }
     }
 
+    /// An old failure must not prevent the forgiveness of recent ones.
+    func testCallForgivesOnlyTheRecentFailures() {
+        var run = Run.equalizing()
+        // At 0, 2 and 4 seconds. The call starts at 5.5 seconds.
+        run.pass(0.1, signal: true, fault: true)
+        for _ in 0..<2 {
+            run.pass(1.9, signal: true)
+            XCTAssertEqual(run.status, .equalizing)
+            run.pass(0.1, signal: true, fault: true)
+        }
+        run.pass(1.5)
+        XCTAssertEqual(run.status, .unchanged(.keepsFailing(retries: true)))
+        run.send(.conditions(.make(microphone: true)))
+        run.send(.conditions(.make()))
+        run.pass(6, signal: true)
+        // The first failure still counts, so two more are enough.
+        for _ in 0..<2 {
+            XCTAssertEqual(run.status, .equalizing)
+            run.pass(0.1, signal: true, fault: true)
+            run.pass(2, signal: true)
+        }
+        XCTAssertEqual(run.status, .unchanged(.keepsFailing(retries: true)))
+    }
+
+    func testTheSameOutputDoesNotGetNewAttemptsByDisappearing() {
+        var run = Run(.make())
+        run.results[.open] = .failed
+        run.pass(100)
+        let count = run.actions.count
+        for _ in 0..<3 {
+            run.send(.conditions(AudioSnapshot(
+                output: nil, isMicrophoneInUse: false, isOtherOutputRunning: true
+            )))
+            run.pass(1)
+            XCTAssertEqual(run.status, .unchanged(.noOutput))
+            run.send(.conditions(.make()))
+            run.pass(2)
+        }
+        XCTAssertEqual(run.actions.count, count)
+        XCTAssertEqual(run.status, .unchanged(.keepsFailing(retries: false)))
+    }
+
     func testSessionsThatMakeTheConditionsUnreadableAreFailures() {
         var run = Run.equalizing()
         for _ in 0..<3 {
