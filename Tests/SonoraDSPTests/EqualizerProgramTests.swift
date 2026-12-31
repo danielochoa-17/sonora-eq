@@ -30,6 +30,12 @@ final class EqualizerProgramTests: XCTestCase {
         }
     }
 
+    /// Bands of equal frequency but different Q do not cancel each other, whatever their gains.
+    func testCancellingBandsOfEqualWidthStayTogether() throws {
+        let result = try program([(60, -24, 0.1), (60, -24, 20), (60, 24, 20), (60, 24, 0.1)])
+        XCTAssertEqual(result.appliedBands.map(\.q), [0.1, 0.1, 20, 20])
+    }
+
     func testCoefficientsMatchTheCookbook() throws {
         let filter = try XCTUnwrap(program([(1000, 6, 1)]).filters.first)
         XCTAssertEqual(filter.b0, 1.043953086990335, accuracy: 1e-12)

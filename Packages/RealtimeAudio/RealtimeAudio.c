@@ -27,6 +27,8 @@ static const double kLongestChangeSeconds = 2;
 /// Filters of two programs whose centers differ by less than a sixth of an octave are taken for the
 /// same band.
 static const double kSameBandRatio = 1.122;
+/// The largest gain of one band: 24 dB.
+static const double kHighestGain = 15.848931924611133;
 static const double kFadeSeconds = 0.02;
 static const double kLimiterReleaseSeconds = 0.2;
 /// 18 dB above full scale. Real audio can exceed full scale a little.
@@ -141,8 +143,12 @@ struct RAProcessor {
     Chain chains[2];
     uint32_t activeChain;
     double level, nextLevel;
-    /// Moves the inverse of the level, which matches the gain of the boosts that it makes room for.
+    /// The level moves like the inverse of `levelSteps` equal boosts, to match the boosts that it
+    /// makes room for. One step for a large change would be nearly a jump.
     Glide levelGlide;
+    uint32_t levelSteps;
+    /// Gain of one step, linear.
+    double levelStep;
     uint64_t nextNumber;
     /// Frames that the change takes after the preparation.
     uint32_t changeLength;
@@ -487,8 +493,34 @@ static Stage *addStage(Chain *chain) {
     return stage;
 }
 
+/// The position of the same filter in the program, from `index` on, or the count if there is none.
+static uint32_t findFilter(const RAProgram *program, uint32_t index, const RAFilter *filter) {
+    while (index < program->filterCount && !isSameFilter(&program->filters[index], filter)) {
+        index += 1;
+    }
+    return index;
+}
+
+/// Whether a stage from `index` on already runs this filter.
+static bool runsFilter(const Chain *chain, uint32_t index, const RAFilter *filter) {
+    for (; index < chain->count; index++) {
+        const Stage *stage = &chain->stages[index];
+        if (stage->hasCurrent && isSameFilter(&stage->current.filter, filter)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void addFilter(Chain *chain, const RAFilter *filter) {
+    Stage *stage = addStage(chain);
+    stage->next.filter = *filter;
+    stage->hasNext = true;
+}
+
 /// Builds the chain for a change. Programs are mostly sorted by frequency, so matching bands meet.
-/// Bands that do not meet still change safely, each on its own.
+/// Bands that do not meet still change safely, each on its own. A filter that stays is kept before
+/// any other match, because running it twice would be heard.
 ///
 /// Current filters keep their order and memory. Moving one would change its input and be heard.
 static void mergeChains(const Chain *active, const RAProgram *program, Chain *merged) {
@@ -500,28 +532,30 @@ static void mergeChains(const Chain *active, const RAProgram *program, Chain *me
             continue;
         }
         const double frequency = source->current.filter.frequency;
+        const uint32_t same = findFilter(program, index, &source->current.filter);
+        const bool stays = same < program->filterCount;
         while (index < program->filterCount
-               && program->filters[index].frequency * kSameBandRatio <= frequency) {
-            Stage *added = addStage(merged);
-            added->next.filter = program->filters[index];
-            added->hasNext = true;
+               && (stays ? index < same
+                         : program->filters[index].frequency * kSameBandRatio <= frequency
+                             && !runsFilter(active, old + 1, &program->filters[index]))) {
+            addFilter(merged, &program->filters[index]);
             index += 1;
         }
         Stage *stage = addStage(merged);
         stage->current = source->current;
         stage->hasCurrent = true;
-        if (index < program->filterCount
-            && program->filters[index].frequency < frequency * kSameBandRatio) {
+        if (stays
+            || (index < program->filterCount
+                && program->filters[index].frequency < frequency * kSameBandRatio
+                && !runsFilter(active, old + 1, &program->filters[index]))) {
             stage->next.filter = program->filters[index];
             stage->hasNext = true;
-            stage->isShared = isSameFilter(&stage->next.filter, &stage->current.filter);
+            stage->isShared = stays;
             index += 1;
         }
     }
     for (; index < program->filterCount; index++) {
-        Stage *added = addStage(merged);
-        added->next.filter = program->filters[index];
-        added->hasNext = true;
+        addFilter(merged, &program->filters[index]);
     }
 }
 
@@ -540,23 +574,29 @@ static void takeProgram(RAProcessor *processor) {
     processor->nextLevel = slot->program.preamp;
     processor->nextNumber = slot->number;
 
-    double total = 0, slowest = 0;
+    double warmUp = kShortestWarmUpSeconds, following = 0;
+    bool inputChanges = false;
     for (uint32_t index = 0; index < merged->count; index++) {
         const Stage *stage = &merged->stages[index];
-        if (stage->hasNext && !stage->isShared) {
+        if (stage->hasNext) {
             const double time
                 = kSettledTimeConstants * timeConstant(&stage->next.filter, processor->sampleRate);
-            total += time;
-            slowest = fmax(slowest, time);
+            if (!stage->isShared) {
+                warmUp = fmax(warmUp, time);
+            }
+            // The change moves the input of this filter, so it needs time to follow.
+            following += inputChanges ? time : 0;
         }
+        inputChanges |= !stage->isShared;
     }
-    // The change moves the input of the later filters, so it gives them time to follow.
     const double shortest
         = processor->nextLevel == processor->level ? kChangeSeconds : kLevelChangeSeconds;
-    const double seconds = fmin(kLongestChangeSeconds, fmax(shortest, total - slowest));
+    const double seconds = fmin(kLongestChangeSeconds, fmax(shortest, following));
     processor->changeLength = framesIn(seconds, processor->sampleRate);
-    processor->levelGlide
-        = glideBetween(1 / processor->level, 1 / processor->nextLevel, processor->changeLength);
+    const double ratio = processor->level / processor->nextLevel;
+    processor->levelSteps = (uint32_t)fmax(1, ceil(fabs(log(ratio)) / log(kHighestGain)));
+    processor->levelStep = pow(ratio, 1.0 / processor->levelSteps);
+    processor->levelGlide = glideBetween(1, processor->levelStep, processor->changeLength);
     for (uint32_t index = 0; index < merged->count; index++) {
         Stage *stage = &merged->stages[index];
         const RAFilter *current = &stage->current.filter, *next = &stage->next.filter;
@@ -567,7 +607,7 @@ static void takeProgram(RAProcessor *processor) {
             processor->changeLength);
     }
     startPhase(processor, PhasePreparing,
-               framesIn(fmax(kShortestWarmUpSeconds, slowest), processor->sampleRate));
+               framesIn(warmUp, processor->sampleRate));
 }
 
 /// Makes the next filters the current ones. The stages that go away already pass the sound
@@ -715,7 +755,10 @@ static void render(RAProcessor *processor, uint64_t start, const ChannelView inp
         double level = processor->level;
         if (processor->phase == PhaseChanging) {
             const double progress = advanceGlide(&processor->levelGlide);
-            level = 1 / ((1 - progress) / processor->level + progress / processor->nextLevel);
+            const double step = 1 + (processor->levelStep - 1) * progress;
+            for (uint32_t index = 0; index < processor->levelSteps; index++) {
+                level /= step;
+            }
             for (uint32_t index = 0; index < chain->count; index++) {
                 advanceGlide(&chain->stages[index].glide);
             }

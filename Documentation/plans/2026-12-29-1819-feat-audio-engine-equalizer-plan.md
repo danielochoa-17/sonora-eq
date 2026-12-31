@@ -283,7 +283,7 @@ sequenceDiagram
 | Return of the equalizer after an output change | 3 s after macOS selects the output | Provisional goal for R10 |
 | Hint that permission may be missing | 5 s of silence while another process runs output | Playback may also be paused, so it is only a hint |
 | Preset change | 20 ms | Short, without a click |
-| Change between presets with different levels | 300 ms, or up to 2 s with narrow, low bands | Smooth, not a jump. The later filters need time to follow |
+| Change between presets with different levels | 300 ms, or up to 2 s when narrow, low bands must follow the change | Smooth, not a jump. The later filters need time to follow |
 | Signal in the second session after its first callback | 2 s, noticed up to 0.1 s later | Otherwise the original may still be audible |
 | Stalled callback | 2 s without a call after the device starts | Well below the hang limit, so the session is rebuilt first |
 | Warm-up of new filters before a change | 100 ms, or until they settle | Avoids a brief loss of bass. A change that needs more than 10 s gives way to a newer one |

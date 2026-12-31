@@ -53,7 +53,9 @@ public struct EqualizerProgram: Equatable, Sendable {
     /// many boosts, or the reverse, would turn rounding errors into loud noise.
     private static func ordered(_ bands: [AppliedBand]) -> [AppliedBand] {
         var remaining = bands.sorted {
-            ($0.band.frequency, $0.band.gain) < ($1.band.frequency, $1.band.gain)
+            // Bands that cancel each other exactly differ only in gain, so this keeps them close.
+            ($0.band.frequency, $0.band.q, $0.band.gain)
+                < ($1.band.frequency, $1.band.q, $1.band.gain)
         }
         var result: [AppliedBand] = []
         var total = 0.0

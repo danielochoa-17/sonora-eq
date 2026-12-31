@@ -166,10 +166,11 @@ final class RealtimeAudioTests: XCTestCase {
         assertSteady(output, amplitude: 0.5, period: 400, tolerance: 0.01)
     }
 
+    private typealias Bands = [(frequency: Double, gain: Double, q: Double)]
+
     /// Mixing the sound of two whole presets makes some of these tones nearly disappear, because
     /// their phases are opposite.
     func testTonesStayNearTheirLevelsDuringAChange() throws {
-        typealias Bands = [(frequency: Double, gain: Double, q: Double)]
         func tenBands(_ gain: Double) -> Bands {
             [31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16_000].map {
                 ($0, $0 <= 500 ? gain : -gain, 1)
@@ -190,29 +191,63 @@ final class RealtimeAudioTests: XCTestCase {
             ("off", tenBands(6), [], 700),
         ]
         for (name, first, second, tone) in cases {
-            let harness = try ProcessorHarness(RAProgram(first))
-            harness.start()
-            let input = sine(tone, amplitude: 0.5, count: 48_000)
-            let before = amplitude(harness.play(input).suffix(4800))
-            harness.set(try RAProgram(second))
-            let output = harness.play(input)
-            XCTAssertEqual(harness.stats.activeProgram, 2)
-            let after = amplitude(output.suffix(4800))
-            // Whole periods of both tones.
-            let levels = stride(from: 0, to: output.count, by: 480).map {
-                amplitude(output[$0..<$0 + 480])
-            }
-            let lowest = 20 * log10((levels.min() ?? 0) / min(before, after))
-            let highest = 20 * log10((levels.max() ?? .infinity) / max(before, after))
             // Turning every band from 12 dB to -12 dB is the worst case here, with 4.9 dB.
-            XCTAssertGreaterThan(lowest, -5, name)
-            XCTAssertLessThan(highest, 0.1, name)
-            // A sine moves by at most its amplitude times its angle per sample.
-            let peak = Double(output.map(abs).max() ?? .infinity)
-            XCTAssertLessThan(
-                Double(largestStep(output)), peak * 2 * .pi * tone / 48_000 * 1.05, name
-            )
+            try assertChange(name, from: first, to: second, tone: tone, drop: 5, rise: 0.1)
         }
+    }
+
+    func testChangesWithSlowOrStrongFiltersKeepTheLevel() throws {
+        // The level falls by 144 dB to make room for the boosts, so it must move with them.
+        try assertChange(
+            "strong", from: [], to: Array(repeating: (1000, 24, 1), count: 6), tone: 1000,
+            drop: 1, rise: 2.5
+        )
+        // The boost stays. Running it twice for a moment would be heard.
+        try assertChange(
+            "kept", from: [(100, 12, 4)], to: [(95, 0, 1), (100, 12, 4)], tone: 100,
+            drop: 0.1, rise: 0.1
+        )
+        // The narrow filters need time to follow the change of the filter before them.
+        try assertChange(
+            "new and slow", from: [(80, 12, 1)], to: [(100, 12, 10)], tone: 100,
+            drop: 0.1, rise: 2.5
+        )
+        try assertChange(
+            "kept and slow", from: [(50, -12, 0.1), (100, 12, 20)],
+            to: [(50, -6, 0.1), (100, 12, 20)], tone: 100, drop: 1, rise: 0.1
+        )
+    }
+
+    /// Plays a tone during a change and compares its level with those before and after.
+    ///
+    /// - Parameters:
+    ///   - drop: How far it may fall below the lower level, in dB.
+    ///   - rise: How far it may pass the higher level, in dB.
+    private func assertChange(
+        _ name: String, from first: Bands, to second: Bands, tone: Double, drop: Double,
+        rise: Double
+    ) throws {
+        let harness = try ProcessorHarness(RAProgram(first))
+        harness.start()
+        // Whole periods of every tone used here. Quiet, so that the limiter hides nothing.
+        let input = sine(tone, amplitude: 0.05, count: 96_000)
+        let before = amplitude(harness.play(input).suffix(4800))
+        harness.set(try RAProgram(second))
+        let output = harness.play(input)
+        XCTAssertEqual(harness.stats.activeProgram, 2, name)
+        let after = amplitude(harness.play(input).suffix(4800))
+        let levels = stride(from: 0, to: output.count, by: 480).map {
+            amplitude(output[$0..<$0 + 480])
+        }
+        let lowest = 20 * log10((levels.min() ?? 0) / min(before, after))
+        let highest = 20 * log10((levels.max() ?? .infinity) / max(before, after))
+        XCTAssertGreaterThan(lowest, -drop, name)
+        XCTAssertLessThan(highest, rise, name)
+        // A sine moves by at most its amplitude times its angle per sample.
+        let peak = Double(output.map(abs).max() ?? .infinity)
+        XCTAssertLessThan(
+            Double(largestStep(output)), peak * 2 * .pi * tone / 48_000 * 1.05, name
+        )
     }
 
     /// Halfway through this change, the chain amplifies one tone above full scale.
@@ -236,15 +271,15 @@ final class RealtimeAudioTests: XCTestCase {
     /// Thirty-two bands become thirty-two others, so the chain has its maximum length.
     func testReplacingEveryBandReachesTheNewLevels() throws {
         func bands(from start: Double) -> [(frequency: Double, gain: Double, q: Double)] {
-            (0..<32).map { (start * pow(1.2, Double($0)), $0.isMultiple(of: 2) ? 6 : -6, 3) }
+            (0..<32).map { (start * pow(1.05, Double($0)), $0.isMultiple(of: 2) ? 6 : -6, 3) }
         }
         let input = sine(1000, amplitude: 0.5, count: 48_000)
-        let second = try RAProgram(bands(from: 22))
+        let second = try RAProgram(bands(from: 900))
         let direct = try ProcessorHarness(second)
         direct.start()
         let expected = amplitude(direct.play(input).suffix(4800))
 
-        let changed = try ProcessorHarness(RAProgram(bands(from: 20)))
+        let changed = try ProcessorHarness(RAProgram(bands(from: 100)))
         changed.start()
         changed.set(second)
         while changed.stats.activeProgram == 1, changed.stats.frames < 480_000 {
@@ -254,7 +289,7 @@ final class RealtimeAudioTests: XCTestCase {
         XCTAssertEqual(amplitude(changed.play(input).suffix(4800)), expected, accuracy: 1e-4)
         // Every program must leave room for the next one.
         for number in 3...6 {
-            changed.set(try RAProgram(bands(from: number.isMultiple(of: 2) ? 22 : 20)))
+            changed.set(try RAProgram(bands(from: number.isMultiple(of: 2) ? 900 : 100)))
             changed.play(input + input + input + input)
             XCTAssertEqual(changed.stats.activeProgram, UInt64(number))
         }
