@@ -12,7 +12,7 @@ defines each case.
 - Without permission, an unmuted session left the original audible, and one call returned an error.
 - One process followed the default output across AirPods, speakers and wired headphones.
 - Sleep is **not verified**. The Mac did not fully sleep.
-- The owner has not decided on [ADR-0002](ADR/ADR-0002-audio-routing.md) yet.
+- The owner accepted [ADR-0002](ADR/ADR-0002-audio-routing.md) on 2026-12-31, with conditions.
 
 ## Tested setup
 
