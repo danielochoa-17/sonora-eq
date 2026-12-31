@@ -362,6 +362,8 @@ final class EngineRunnerTests: XCTestCase {
         mac.playbackStats.limitedFrames = 3
         mac.playbackStats.outputDiscontinuities = 2
         XCTAssertEqual(runner.currentReport().counters.limitedFrames, 8)
+        // Louder than anything before, after the last tick.
+        mac.outputPeak = 0.75
         runner.stop()
         let summary = try XCTUnwrap(mac.reports.last)
         XCTAssertEqual(summary.status, .stopped(.requested))
@@ -371,7 +373,7 @@ final class EngineRunnerTests: XCTestCase {
         XCTAssertEqual(summary.counters.limitedFrames, 9)
         XCTAssertEqual(summary.counters.inputDiscontinuities, 1)
         XCTAssertEqual(summary.counters.outputDiscontinuities, 2)
-        XCTAssertEqual(summary.counters.highestOutput, 0.5)
+        XCTAssertEqual(summary.counters.highestOutput, 0.75)
     }
 }
 
@@ -387,6 +389,7 @@ private final class FakeMac: EngineSession {
     /// The aggregate device changes while it opens, which the conditions do not show.
     var changesWhileOpening = false
     var failsToRead = false
+    var outputPeak: Float = 0.5
     var isMuterRunning = true
     /// What each attempt to mute finds, while there are any.
     var conditionsAtMuting: [AudioSnapshot] = []
@@ -483,7 +486,7 @@ private final class FakeMac: EngineSession {
         var stats = RAStats()
         stats.callbacks = callbacks
         return SessionReading(
-            capture: stats, muting: isMuted ? stats : nil, inputPeak: 0.5, outputPeak: 0.5,
+            capture: stats, muting: isMuted ? stats : nil, inputPeak: 0.5, outputPeak: outputPeak,
             hasFault: false
         )
     }

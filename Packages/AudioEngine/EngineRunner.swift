@@ -246,6 +246,8 @@ final class EngineRunner {
                 isMuting = true
             }
         case .release:
+            // The release discards the sound since the last tick.
+            if let reading = session?.read() { totals.record(outputPeak: reading.outputPeak) }
             let failures = session?.release() ?? []
             if let session { totals.add(session.playbackStats) }
             session = nil

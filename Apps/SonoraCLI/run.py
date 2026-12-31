@@ -24,12 +24,14 @@ LATE_LAUNCH = 3  # Seconds.
 PRINT_LIMIT = 1 << 20  # Bytes that wait for the terminal.
 
 
-def processes():
-    # Never signal a PID from an earlier run or a different checkout.
+def processes(suffix=""):
+    # Never signal a PID from an earlier run or a different checkout. Only the check before a start
+    # looks for the bundle of any checkout, by the end of its path.
     listing = subprocess.check_output(["ps", "-axww", "-o", "pid=,comm="], text=True)
     for line in listing.splitlines():
         fields = line.split(None, 1)
-        if len(fields) == 2 and fields[1] == str(EXECUTABLE):
+        if len(fields) == 2 and (fields[1] == str(EXECUTABLE)
+                                 or suffix and fields[1].endswith(suffix)):
             yield int(fields[0])
 
 
@@ -153,7 +155,7 @@ def main(arguments):
         binary = Path(output.strip()) / "SonoraCLI"
         if arguments == ["--help"] or not arguments:
             return subprocess.call([binary, *arguments])
-        if any(processes()):
+        if any(processes(f"/{EXECUTABLE.relative_to(ROOT)}")):
             sys.exit("Sonora is already running.")
         EXECUTABLE.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(SOURCE / "Info.plist", APP / "Contents/Info.plist")
