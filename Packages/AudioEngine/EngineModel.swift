@@ -139,7 +139,7 @@ struct EngineModel {
     private var hasUnexplainedChange = false
     /// When another application last started or stopped using a microphone.
     private var lastCallChange: Double?
-    private var isStopping = false
+    private(set) var isStopping = false
     private var hasEnded = false
     private var pending: Action?
 

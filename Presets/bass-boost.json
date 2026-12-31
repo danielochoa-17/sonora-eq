@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "preset": {
+    "name": "Bass Boost",
+    "preamp": 0,
+    "bands": [
+      { "frequency": 80, "gain": 6, "q": 0.7 }
+    ]
+  }
+}

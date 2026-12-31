@@ -3,7 +3,8 @@
 ## Current modules
 
 One Swift package at the repository root defines every module.
-Sources live in `Packages/<Module>` and tests in `Tests/<Module>Tests`.
+Library sources live in `Packages/<Module>`. The terminal program lives in `Apps/SonoraCLI`.
+Tests live under `Tests/`, including terminal tests in `AudioEngineTests`.
 
 | Module | Responsibility | Depends on |
 | --- | --- | --- |
@@ -13,6 +14,7 @@ Sources live in `Packages/<Module>` and tests in `Tests/<Module>Tests`.
 | `AudioRouting` | Output rules, audio conditions, process taps and sessions | `RealtimeAudio` |
 | `AudioEngine` | Decides when to equalize, step aside, retry or stop, and runs the session | `AudioRouting`, `RealtimeAudio`, `SharedModels`, `SonoraDSP` |
 | `PresetManager` | Versioned JSON encoding and decoding of presets | `SharedModels` |
+| `SonoraCLI` | Preset files, terminal commands and status | `AudioEngine`, `PresetManager`, `SharedModels`, `SonoraDSP` |
 
 ```mermaid
 graph TD
@@ -21,8 +23,12 @@ graph TD
     AudioRouting --> RealtimeAudio
     AudioEngine --> AudioRouting
     AudioEngine --> RealtimeAudio
-    AudioEngine --> SharedModels
     AudioEngine --> SonoraDSP
+    AudioEngine --> SharedModels
+    SonoraCLI --> AudioEngine
+    SonoraCLI --> PresetManager
+    SonoraCLI --> SharedModels
+    SonoraCLI --> SonoraDSP
 ```
 
 ## Dependency direction
@@ -61,8 +67,8 @@ Open questions:
 
 ## Known limitations
 
-- There is no application target. `AudioRouting` and `AudioEngine` have not run with real taps yet. Only the
-  experiment has.
+- The [terminal launcher](../Apps/SonoraCLI/README.md) builds a locally signed bundle.
+  Only the experiment has run with real taps. The engine and launcher await supervised checks.
 - `PresetManager` converts data only. It does not read or write files.
 - Band and preamp ranges are provisional until the equalizer plays audio. Narrowing them
   later would reject existing presets and needs a new schema version.

@@ -492,7 +492,7 @@ Tests/
 - **Requirements:** R2, R3, R7, R13, R15, R16
 - **Dependencies:** U6
 - **Files:** `Package.swift`, `Apps/SonoraCLI/`, `Presets/bass-boost.json`, `Tests/PresetManagerTests/`, `Tests/AudioEngineTests/`, `AGENTS.md`, `README.md`, `Documentation/ARCHITECTURE.md`
-- **Approach:** Follow KTD11. Commands cover preset, equalizer on and off, microphone setting, status and stop. Status, and a summary on stop, show the state, reason, output, skipped bands, limiter activity, clipped samples and discontinuities. A documented test option simulates a control-loop hang, as in M1. The program reads the preset file, and `PresetManager` decodes it. The preset uses a wide low boost, and the owner tunes it by ear in U8 within the existing format.
+- **Approach:** Follow KTD11. Commands cover preset, equalizer on and off, microphone setting, status and stop. Status, and a summary on stop, show the state, reason, output, skipped bands, limiter activity and discontinuities. A documented test option simulates a control-loop hang, as in M1. The program reads the preset file, and `PresetManager` decodes it. The preset uses a wide low boost, and the owner tunes it by ear in U8 within the existing format.
 - **Patterns to follow:** `Experiments/AudioRouting/run.sh` for the bundle, signature, single instance and forced stop. `Experiments/AudioRouting/test-launcher.py` for launcher checks.
 - **Test scenarios:**
   - The bundled preset decodes, has a positive low-frequency gain and needs a negative applied preamp.

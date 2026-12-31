@@ -97,6 +97,11 @@ public final class AudioEngine: @unchecked Sendable {
         perform { $0.retry() }
     }
 
+    /// Delivers a snapshot on the engine queue, after earlier requests have been handled.
+    public func requestStatus(_ receive: @escaping @Sendable (EngineReport) -> Void) {
+        perform { receive($0.currentReport()) }
+    }
+
     /// Gives the original audio back and ends. The last report is `stopped`.
     public func stop() {
         // Set first, so that a session that is opening now is cancelled.

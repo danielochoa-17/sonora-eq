@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Manual launcher checks with a signed stand-in. Requires macOS and timing, outside CI."""
+
+import os
+from pathlib import Path
+import pty
+import select
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+
+SOURCE = Path(__file__).resolve().parent
+STAND_IN = r"""
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+int main(int argc, char **argv) {
+    int hang = argc > 1 && !strcmp(argv[1], "--simulate-hang");
+    signal(SIGINT, SIG_IGN);
+    puts("ready");
+    fflush(stdout);
+    if (hang) {
+        alarm(45);
+        for (;;) pause();
+    }
+    char line[128];
+    while (fgets(line, sizeof line, stdin)) {
+        if (!strcmp(line, "stop\n")) break;
+        puts(line);
+        fflush(stdout);
+    }
+    puts("Stopped — stop requested.");
+    return 0;
+}
+"""
+
+
+def prepare(root):
+    folder = root / "Apps/SonoraCLI"
+    folder.mkdir(parents=True)
+    shutil.copy(SOURCE / "run.py", folder)
+    plist = (SOURCE / "Info.plist").read_text()
+    (folder / "Info.plist").write_text(plist.replace("org.sonora.eq.cli", "org.sonora.eq.test"))
+    subprocess.run(["cc", "-x", "c", "-", "-o", root / "SonoraCLI"],
+                   input=STAND_IN, text=True, check=True)
+    # The copied launcher can only build the stand-in.
+    swift = root / "swift"
+    swift.write_text('#!/bin/sh\nif [ "$2" = --show-bin-path ]; then pwd; fi\n')
+    swift.chmod(0o755)
+    os.environ["PATH"] = f"{root}:{os.environ['PATH']}"
+    return str(folder / "run.py")
+
+
+def wait_ready(fd):
+    output = b""
+    while b"ready" not in output:
+        assert select.select([fd], [], [], 10)[0], output
+        chunk = os.read(fd, 4096)
+        assert chunk, output
+        output += chunk
+
+
+def check_closed_terminal(command):
+    pid, terminal = pty.fork()
+    if pid == 0:
+        os.execv(command, [command, "--preset", "test"])
+    wait_ready(terminal)
+    os.close(terminal)
+    for _ in range(200):
+        child, status = os.waitpid(pid, os.WNOHANG)
+        if child:
+            assert os.waitstatus_to_exitcode(status) == 0
+            return
+        time.sleep(0.1)
+    raise AssertionError("launcher survived terminal closure")
+
+
+def check_pipe(command, case):
+    arguments = [command, "--preset", "test"]
+    if case == "hang":
+        arguments.insert(1, "--simulate-hang")
+    with subprocess.Popen(arguments, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+        wait_ready(process.stdout.fileno())
+        if case == "interrupt":
+            second = subprocess.run(arguments, capture_output=True)
+            assert second.returncode != 0 and b"Another run" in second.stderr
+            process.send_signal(signal.SIGINT)
+        elif case == "commands":
+            process.stdin.write(b"status\nstop\n")
+            process.stdin.flush()
+        elif case == "eof":
+            process.stdin.close()
+        code = process.wait(timeout=35)
+        assert code == (1 if case == "hang" else 0)
+        if case == "commands":
+            assert b"status" in process.stdout.read()
+
+
+with tempfile.TemporaryDirectory() as temporary:
+    root = Path(temporary).resolve()
+    command = prepare(root)
+    executable = root / ".build/sonora/Sonora.app/Contents/MacOS/SonoraCLI"
+    for case in ("commands", "eof", "interrupt", "terminal", "hang"):
+        if case == "terminal":
+            check_closed_terminal(command)
+        else:
+            check_pipe(command, case)
+        listing = subprocess.check_output(["ps", "-axww", "-o", "comm="], text=True)
+        assert str(executable) not in listing.splitlines()
+        print(f"Passed {case}")

@@ -1,8 +1,7 @@
 # Instructions for coding agents
 
-Sonora EQ is a Swift package for a future system-wide macOS equalizer. The current
-milestone is M1, audio routing feasibility: there is no app yet, and the only audio code is an
-experiment.
+Sonora EQ is a Swift package for a system-wide macOS equalizer. M2 includes the audio engine
+and a [terminal program](Apps/SonoraCLI/README.md). Supervised audio checks are pending.
 
 ## Commands
 
@@ -51,7 +50,8 @@ If a routine detail is unclear, choose the simplest reversible option and say so
 
 - Starting work from a later milestone: production audio capture or routing, sample
   processing, equalizer controls or product UI.
-- Running the audio experiment. It mutes the Mac, so the owner must be present.
+- Running the engine, the terminal program with audio or the audio experiment. They can mute
+  the Mac, so the owner must be present.
 - Merging a milestone into `main`.
 - Adding a third-party dependency.
 - Changing the preset file format, the deployment target, CI or the license.

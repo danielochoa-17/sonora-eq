@@ -1,10 +1,21 @@
 import Foundation
 import PresetManager
 import SharedModels
+import SonoraDSP
 import XCTest
 
 final class PresetCodecTests: XCTestCase {
     private let codec = PresetCodec()
+
+    func testBassPresetBoostsLowFrequenciesAndLeavesHeadroom() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let data = try Data(contentsOf: root.appending(path: "Presets/bass-boost.json"))
+        let preset = try codec.decode(data)
+        let program = try EqualizerProgram(preset: preset, sampleRate: 48_000)
+        XCTAssertTrue(program.appliedBands.contains { $0.frequency <= 150 && $0.gain > 0 })
+        XCTAssertLessThan(program.preamp, 0)
+    }
 
     func testRoundTripAndDeterministicOutput() throws {
         let preset = try EqualizerPreset(name: "Bass 🎧", preamp: -4, bands: [
