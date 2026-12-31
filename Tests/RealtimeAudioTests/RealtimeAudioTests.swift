@@ -541,10 +541,10 @@ final class RealtimeAudioTests: XCTestCase {
             for (input, output) in [(other, right), (right, other)] {
                 var program = RAProgram.flat()
                 let route = RARoute(
-                    inputBufferCount: 1, outputBufferCount: 1, outputChannelCount: 2,
+                    inputBufferCount: 1, outputBufferCount: 1,
                     inputLeft: left, inputRight: input, outputLeft: left, outputRight: output
                 )
-                XCTAssertNil(RAProcessorCreate(48_000, route, &program))
+                XCTAssertNil(RAProcessorCreate(48_000, route, [2], &program))
             }
         }
     }
@@ -644,18 +644,19 @@ final class RealtimeAudioTests: XCTestCase {
     }
 
     func testChangeOfAnUnusedOutputBufferSilencesForGood() throws {
-        let left = RAChannel(buffer: 0, channel: 0, channelCount: 2)
-        let right = RAChannel(buffer: 0, channel: 1, channelCount: 2)
-        let route = RARoute(
-            inputBufferCount: 1, outputBufferCount: 2, outputChannelCount: 4,
-            inputLeft: left, inputRight: right, outputLeft: left, outputRight: right
-        )
-        let harness = try ProcessorHarness(.flat(), route: route)
-        let samples = [Float](repeating: 0.5, count: 4)
-        XCTAssertEqual(harness.call([(2, samples)], output: [(2, samples), (2, samples)]).count, 2)
-        XCTAssertFalse(RAProcessorStopRequested(harness.processor))
-        _ = harness.call([(2, samples)], output: [(2, samples), (1, [0, 0])])
-        XCTAssertTrue(RAProcessorStopRequested(harness.processor))
+        // The second one keeps the total number of channels.
+        for changed in [[2, 1], [1, 3]] {
+            let harness = try ProcessorHarness(.flat(), unusedOutputs: [2, 2])
+            func call(_ unused: [Int]) {
+                _ = harness.call([(2, [0.5, 0.5])], output: ([2] + unused).map {
+                    (channels: $0, samples: [Float](repeating: 0, count: $0))
+                })
+            }
+            call([2, 2])
+            XCTAssertFalse(RAProcessorStopRequested(harness.processor))
+            call(changed)
+            XCTAssertTrue(RAProcessorStopRequested(harness.processor))
+        }
     }
 
     func testSilenceLeavesNoResidue() throws {

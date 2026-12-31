@@ -155,6 +155,9 @@ struct RAProcessor {
     double limiterGain;
     Timeline inputTimeline;
     Timeline outputTimeline;
+
+    /// One for each output buffer of the route.
+    uint32_t outputChannelCounts[];
 };
 
 typedef struct {
@@ -226,18 +229,21 @@ static void initializeStage(Stage *stage, const RABand *band, double gain, doubl
     setGain(stage, gain);
 }
 
-RAProcessor *RAProcessorCreate(double sampleRate, RARoute route, const RAProgram *program) {
+RAProcessor *RAProcessorCreate(double sampleRate, RARoute route,
+                               const uint32_t *outputChannelCounts, const RAProgram *program) {
     if (!isfinite(sampleRate) || sampleRate < 1000 || sampleRate > 1e6
         || !isUsable(program, sampleRate)
         || !isStereo(route.inputLeft, route.inputRight, route.inputBufferCount)
         || !isStereo(route.outputLeft, route.outputRight, route.outputBufferCount)) {
         return NULL;
     }
-    RAProcessor *processor = calloc(1, sizeof(RAProcessor));
+    const size_t countsSize = route.outputBufferCount * sizeof(uint32_t);
+    RAProcessor *processor = calloc(1, sizeof(RAProcessor) + countsSize);
     if (processor == NULL) {
         return NULL;
     }
     processor->route = route;
+    memcpy(processor->outputChannelCounts, outputChannelCounts, countsSize);
     processor->sampleRate = sampleRate;
     processor->fadeFrames = framesIn(kFadeSeconds, sampleRate);
     processor->removalFade = exp(-1 / (kRemovalFadeSeconds * sampleRate));
@@ -391,12 +397,16 @@ static bool viewChannel(const AudioBufferList *list, RAChannel channel, ChannelV
     return true;
 }
 
-static uint32_t channelCount(const AudioBufferList *list) {
-    uint32_t count = 0;
-    for (uint32_t index = 0; index < list->mNumberBuffers; index++) {
-        count += list->mBuffers[index].mNumberChannels;
+static bool hasApprovedOutput(const RAProcessor *processor, const AudioBufferList *output) {
+    if (output->mNumberBuffers != processor->route.outputBufferCount) {
+        return false;
     }
-    return count;
+    for (uint32_t index = 0; index < output->mNumberBuffers; index++) {
+        if (output->mBuffers[index].mNumberChannels != processor->outputChannelCounts[index]) {
+            return false;
+        }
+    }
+    return true;
 }
 
 static void silence(AudioBufferList *list) {
@@ -857,8 +867,7 @@ OSStatus RAProcessorIOProc(AudioObjectID device,
     ChannelView inputs[kChannels], outputs[kChannels];
     // Empty buffers are a fault too, or they could keep a muter that captures nothing alive.
     const bool usable = input->mNumberBuffers == route->inputBufferCount
-        && output->mNumberBuffers == route->outputBufferCount
-        && channelCount(output) == route->outputChannelCount
+        && hasApprovedOutput(processor, output)
         && viewChannel(input, route->inputLeft, &inputs[0])
         && viewChannel(input, route->inputRight, &inputs[1])
         && viewChannel(output, route->outputLeft, &outputs[0])
