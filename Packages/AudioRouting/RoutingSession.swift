@@ -33,6 +33,12 @@ public final class RoutingSession {
     private var muter: TapReader?
     private var isOpen = true
     private var releaseFailures: [ReleaseFailure] = []
+    private var finalStats: RAStats?
+
+    /// The playing callback only. Reading its counters must not consume the signal peaks.
+    package var playbackStats: RAStats {
+        finalStats ?? RAProcessorReadStats(keeper.processor)
+    }
 
     /// Hertz.
     public var sampleRate: Double { keeper.sampleRate }
@@ -171,6 +177,8 @@ public final class RoutingSession {
                 releaseFailures += muter?.release() ?? []
             }
         }
+        // Include the fade and any callbacks since the last engine tick.
+        finalStats = RAProcessorReadStats(keeper.processor)
         // The first callback reads the memory of the second one. If any of them could still run,
         // neither is freed.
         if releaseFailures.isEmpty {

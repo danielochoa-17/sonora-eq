@@ -31,10 +31,11 @@ permission. See the [proof results](../M2-AUDIO-ENGINE.md).
 
 ## Conditions
 
-- The second device must be tested on the built-in speakers and wired headphones. It has only run
-  on one pair of AirPods. If it fails there, use one muting session after the confirming one, which
+- The second device must be tested on wired headphones. It has run on one pair of AirPods and on
+  the built-in speakers. If it fails there, use one muting session after the confirming one, which
   worked on all three outputs.
-- Sleep and wake, and a real call, must pass before M2 closes.
+- Sleep and wake, and a real call, were to pass before M2 closed. On 2027-01-01 the owner accepted
+  closing M2 without them. They are still pending, as the [M2 report](../M2-AUDIO-ENGINE.md) says.
 - Callbacks that stop must release the session. In one proof they stopped for about 17 s while the
   original was muted.
 - Support for macOS 14.2, HDMI, external interfaces and other Bluetooth devices needs its own

@@ -2,6 +2,7 @@
 @testable import AudioRouting
 import RealtimeAudio
 import SharedModels
+import SonoraDSP
 import XCTest
 
 final class EngineRunnerTests: XCTestCase {
@@ -322,6 +323,58 @@ final class EngineRunnerTests: XCTestCase {
             .checking(.confirmingCapture), .equalizing,
         ])
     }
+
+    func testRejectedPresetLeavesTheCurrentProgramPlaying() throws {
+        let mac = FakeMac(.make())
+        let runner = try mac.makeRunner()
+        mac.pass(1.5, runner)
+        let before = runner.currentReport()
+        let operations = mac.log
+        let maximum = EqualizerProgram.maximumBands
+        let band = try EqualizerBand(frequency: 80, gain: 1, q: 1)
+        var settings = runner.settings
+        settings.preset = try EqualizerPreset(
+            name: "Too many", bands: Array(repeating: band, count: maximum + 1)
+        )
+        XCTAssertThrowsError(try runner.apply(settings)) {
+            XCTAssertEqual(
+                $0 as? DSPParameterError, .tooManyBands(count: maximum + 1, maximum: maximum)
+            )
+        }
+        XCTAssertEqual(runner.currentReport(), before)
+        XCTAssertEqual(mac.log, operations)
+    }
+
+    func testStatusAndStopCountEachSessionOnceIncludingTheFade() throws {
+        let mac = FakeMac(.make(rate: 16_000))
+        let high = try EqualizerBand(frequency: 12_000, gain: 3, q: 1)
+        let runner = try mac.makeRunner(bands: [high])
+        mac.pass(1.5, runner)
+        mac.playbackStats.limitedFrames = 4
+        mac.playbackStats.inputDiscontinuities = 1
+        let first = runner.currentReport()
+        XCTAssertEqual(first.counters.limitedFrames, 4)
+        XCTAssertEqual(runner.currentReport(), first)
+
+        mac.conditions = .make("B", rate: 16_000)
+        runner.update(mac.conditions)
+        mac.pass(2, runner)
+        mac.playbackStats.limitedFrames = 3
+        mac.playbackStats.outputDiscontinuities = 2
+        XCTAssertEqual(runner.currentReport().counters.limitedFrames, 8)
+        // Louder than anything before, after the last tick.
+        mac.outputPeak = 0.75
+        runner.stop()
+        let summary = try XCTUnwrap(mac.reports.last)
+        XCTAssertEqual(summary.status, .stopped(.requested))
+        XCTAssertEqual(summary.outputName, "B")
+        XCTAssertEqual(summary.sampleRate, 16_000)
+        XCTAssertEqual(summary.skippedBands, [high])
+        XCTAssertEqual(summary.counters.limitedFrames, 9)
+        XCTAssertEqual(summary.counters.inputDiscontinuities, 1)
+        XCTAssertEqual(summary.counters.outputDiscontinuities, 2)
+        XCTAssertEqual(summary.counters.highestOutput, 0.75)
+    }
 }
 
 /// Simulates the Mac and its sessions, and records what the runner does.
@@ -336,6 +389,7 @@ private final class FakeMac: EngineSession {
     /// The aggregate device changes while it opens, which the conditions do not show.
     var changesWhileOpening = false
     var failsToRead = false
+    var outputPeak: Float = 0.5
     var isMuterRunning = true
     /// What each attempt to mute finds, while there are any.
     var conditionsAtMuting: [AudioSnapshot] = []
@@ -346,6 +400,7 @@ private final class FakeMac: EngineSession {
     private(set) var reports: [EngineReport] = []
     private(set) var program: RAProgram?
     private(set) var sampleRate = 0.0
+    var playbackStats = RAStats()
     private var now = 1000.0
     private var callbacks: UInt64 = 0
     private var isMuted = false
@@ -397,6 +452,7 @@ private final class FakeMac: EngineSession {
         if failsToOpen { throw SessionOpeningError.failed(Failure()) }
         program = try design(sampleRate)
         try cancelIfChanged(isCurrent)
+        playbackStats = RAStats()
         isMuted = false
         return self
     }
@@ -430,7 +486,7 @@ private final class FakeMac: EngineSession {
         var stats = RAStats()
         stats.callbacks = callbacks
         return SessionReading(
-            capture: stats, muting: isMuted ? stats : nil, inputPeak: 0.5, outputPeak: 0.5,
+            capture: stats, muting: isMuted ? stats : nil, inputPeak: 0.5, outputPeak: outputPeak,
             hasFault: false
         )
     }
@@ -441,6 +497,8 @@ private final class FakeMac: EngineSession {
     }
 
     func release() -> [ReleaseFailure] {
+        // One more frame is limited during the fade.
+        playbackStats.limitedFrames += 1
         log.append("release")
         return failsToRelease ? [ReleaseFailure(step: "tap", underlying: Failure())] : []
     }

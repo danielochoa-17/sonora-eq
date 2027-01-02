@@ -5,6 +5,7 @@ import SharedModels
 /// The part of a routing session that the engine uses. Tests replace it.
 protocol EngineSession: AnyObject {
     var sampleRate: Double { get }
+    var playbackStats: RAStats { get }
     func mute(isCurrent: () throws -> Bool) throws
     func playWhenMuted() -> Bool
     func setProgram(_ program: RAProgram) -> Bool
@@ -63,6 +64,7 @@ final class EngineRunner {
     private var skippedBands: [EqualizerBand] = []
     private var lastProblem: String?
     private var lastReport: EngineReport?
+    private var totals = PlaybackCounters()
     /// Set when the engine ended. No session is open, or the process must end.
     private(set) var ending: EngineStatus.Ending?
 
@@ -95,6 +97,7 @@ final class EngineRunner {
         // Before the reading, because it can be slow and would make the reading old.
         let hasNewLayout = !hasApprovedLayout(session)
         guard let reading = session.read() else { return handle(.time) }
+        totals.record(outputPeak: reading.outputPeak)
         let hasFault = reading.hasFault || hasNewLayout
         // Before the reading is handled, because that can open a tap that was not checked yet.
         let canPlay = isMuting && !isPlaying
@@ -243,12 +246,15 @@ final class EngineRunner {
                 isMuting = true
             }
         case .release:
+            // The release discards the sound since the last tick.
+            if let reading = session?.read() { totals.record(outputPeak: reading.outputPeak) }
             let failures = session?.release() ?? []
+            if let session { totals.add(session.playbackStats) }
             session = nil
             isMuting = false
             isPlaying = false
-            skippedBands = []
             guard failures.isEmpty else { return releaseFailed(failures) }
+            if !model.isStopping { skippedBands = [] }
             return .succeeded
         case .finish:
             ending = .requested
@@ -314,15 +320,28 @@ final class EngineRunner {
         return false
     }
 
-    private func publish() {
-        let new = EngineReport(
+    private var stateReport: EngineReport {
+        EngineReport(
             status: model.status, presetName: settings.preset.name,
             isEqualizerOn: settings.mode == .on, keepsDuringCalls: keepsDuringCalls,
+            outputName: conditions.output?.device.name, sampleRate: conditions.output?.sampleRate,
             skippedBands: skippedBands, lastProblem: lastProblem
         )
+    }
+
+    func currentReport() -> EngineReport {
+        var snapshot = stateReport
+        snapshot.counters = totals
+        if let session { snapshot.counters.add(session.playbackStats) }
+        return snapshot
+    }
+
+    private func publish() {
+        // Counter changes alone would print a new report on every tick.
+        let new = stateReport
         guard new != lastReport else { return }
         lastReport = new
-        report(new)
+        report(currentReport())
     }
 }
 
@@ -332,8 +351,32 @@ public struct EngineReport: Equatable, Sendable {
     public let presetName: String
     public let isEqualizerOn: Bool
     public let keepsDuringCalls: Bool
-    /// Bands that the current sample rate cannot apply.
+    public let outputName: String?
+    /// Default output rate in Hz.
+    public let sampleRate: Double?
+    /// Bands skipped at this rate, retained for the stop summary.
     public let skippedBands: [EqualizerBand]
     /// The last technical error, for diagnosis. It may be about an earlier session.
     public let lastProblem: String?
+    public fileprivate(set) var counters = PlaybackCounters()
+}
+
+/// Totals across all sessions since start, excluding the silent muting callback.
+public struct PlaybackCounters: Equatable, Sendable {
+    public private(set) var limitedFrames: UInt64 = 0
+    public private(set) var inputDiscontinuities: UInt64 = 0
+    public private(set) var outputDiscontinuities: UInt64 = 0
+    /// Highest linear amplitude that was played, without the final fade of a session. The limiter
+    /// keeps it below 1.
+    public private(set) var highestOutput: Float = 0
+
+    mutating func record(outputPeak: Float) {
+        highestOutput = max(highestOutput, outputPeak)
+    }
+
+    mutating func add(_ stats: RAStats) {
+        limitedFrames += stats.limitedFrames
+        inputDiscontinuities += stats.inputDiscontinuities
+        outputDiscontinuities += stats.outputDiscontinuities
+    }
 }

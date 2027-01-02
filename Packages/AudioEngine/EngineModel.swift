@@ -140,7 +140,7 @@ struct EngineModel {
     private var recentFailures: [(attemptsBefore: Attempts, time: Double)] = []
     /// When another application last started or stopped using a microphone.
     private var lastCallChange: Double?
-    private var isStopping = false
+    private(set) var isStopping = false
     private var hasEnded = false
     private var pending: Action?
 
