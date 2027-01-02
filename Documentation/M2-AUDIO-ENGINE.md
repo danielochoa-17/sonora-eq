@@ -4,9 +4,10 @@
 
 - **The engine and the terminal program worked with real audio on one Mac**, on one pair of
   AirPods and on the built-in speakers. The cases that ran passed, some of them in part.
-- **M2 closes with a reduced scope.** On 2026-12-31 the owner accepted closing it after the forced
-  exits passed. The remaining cases are listed under [Pending](#pending) and will be repeated or
-  run for the first time with the graphical app.
+- **M2 closes with a reduced scope.** On 2027-01-01 the owner accepted closing it on condition that
+  the forced exits passed, and they did. This also sets aside the condition in
+  [ADR-0002](ADR/ADR-0002-audio-routing.md) that sleep and a real call pass first. The remaining
+  cases are listed under [Pending](#pending), to be run once the graphical app exists.
 - Calls, sleep and a denied permission are **not verified** with the engine. Do not rely on Sonora
   for daily use yet.
 
@@ -17,36 +18,40 @@ This report has two parts: the final session with the engine, and the earlier
 
 | Item | Value |
 | --- | --- |
-| Date | 2026-12-31 |
+| Date | 2027-01-01 |
 | Commit | `9d108bb` |
 | Mac and system | Apple M3, macOS 27.2.1 |
 | Outputs | AirPods and built-in speakers, 48 kHz |
 | Other equalizers | eqMac application closed |
 | Signing | Local ad-hoc signature |
 
-"Measured" comes from the program's status lines. "Heard" is what the project owner reported. The
+"Measured" comes from the program's status lines and, for the forced exits, from the script that
+ran the session. "Heard" is what the project owner reported. The
 [plan](plans/2026-12-29-1819-feat-audio-engine-equalizer-plan.md) defines each case.
 
 | Case | Measured | Heard | Result |
 | --- | --- | --- | --- |
-| S1 Bass preset | Highest output 0.71 of 1 on AirPods in the first 15 s. No discontinuities there or on the speakers | More bass on AirPods. The speakers sounded fine | Passed on both. Wired headphones pending |
+| S1 Bass preset | Highest output 0.71 of 1 on AirPods in the first 15 s. No discontinuities there or on the speakers | More bass on AirPods, and no distortion was mentioned with this preset. The speakers sounded fine | Passed on both, see note. Wired headphones pending |
 | S3 On, off and preset changes | Seven changes applied. No discontinuities | The owner did not think there were clicks or jumps | Passed on AirPods |
-| S4 Strong preset, 12 dB at 60 Hz | Highest output 0.69 of 1. The limiter never acted | Slight distortion reported in the first run. None in a second run made to look for it | Passed on AirPods, see note |
+| S4 Strong preset, 12 dB at 60 Hz | Highest output 0.69 of 1 in the second run. The limiter never acted in either run | The owner reported slight distortion in the first run, heard none in a second run made to look for it, and withdrew the report | Passed in part on AirPods, see note |
 | S5 Change of output | AirPods to speakers and back. Equalizing again about 2 s after each change, without a restart | No doubled sound | Passed between these two. Unplugging pending |
-| S7 Pause and resume | Sonora released the audio during a pause of about 33 s. Equalizing about 2 s after playback resumed | Music returned at once, with at most a tiny gap | Passed in part, see note |
-| S12 Normal stop | Exit without errors in three runs | Music continued normally | Passed |
+| S7 Pause and resume | Sonora released the audio and waited about 33 s. Equalizing about 2 s after playback resumed | Music returned at once, perhaps with a tiny gap | Passed in part, see note |
+| S12 Normal stop | Three runs reported a completed stop | Music continued normally after the first run | Passed |
 | S12 Forced kill | Process gone 0.18 s after SIGKILL | Music returned by itself | Passed |
 | S12 Closed terminal | Process gone 0.14 s later | Music returned by itself | Passed |
-| S12 Simulated hang | The watchdog ended the process about 11 s after the hang began | Music returned by itself | Passed |
+| S12 Simulated hang | The process ended about 11 s after the hang began | Music returned by itself | Passed |
 
 Notes:
 
-- **S4:** the Mac's volume was about half, and the limiter had nothing to do. Its behavior with real
-  audio is untested. An offline run of the callback with the same preset and eight tones, below the
-  limiter's threshold, left a residue 150 dB below the signal.
-- **S7:** the plan asks for a one-minute pause and for a start with nothing playing. The pause was
-  shorter, and every run started with music playing.
-- **S12:** after the hang, how long the Mac was silent was not reported.
+- **S1:** the owner was not asked about distortion with this preset on AirPods, only on the speakers.
+- **S4:** the plan asks for loud music. The owner was asked to set the volume to about half, so loud
+  listening was not tested. The limiter had nothing to do, and its behavior with real audio is
+  untested.
+- **S7:** the plan asks for a one-minute pause and for a start with nothing playing. The full length
+  of the pause was not measured, and no run started with the music stopped.
+- **S12:** the owner confirmed the three forced exits together. How long the Mac was silent after
+  each one was not reported. That the watchdog ended the hang is inferred from the time: the
+  launcher's own limit is 25 s, and it did not report a forced shutdown.
 
 ### Pending
 
@@ -54,6 +59,7 @@ Notes:
 | --- | --- |
 | S1 and S5 on wired headphones, and unplugging | No wired headphones at hand |
 | S2 Flat preset compared with Sonora stopped | Deferred. The flat preset played, but was not compared |
+| S4 Strong preset with loud music | The volume was kept at about half |
 | S6 Rate change | Deferred |
 | S7 Start with nothing playing, and a full minute of pause | Deferred |
 | S8 and S9 Calls and dictation | Deferred |

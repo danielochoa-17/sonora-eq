@@ -1,7 +1,9 @@
 # Instructions for coding agents
 
 Sonora EQ is a Swift package for a system-wide macOS equalizer. M2 includes the audio engine
-and a [terminal program](Apps/SonoraCLI/README.md). Supervised audio checks are pending.
+and a [terminal program](Apps/SonoraCLI/README.md). It closed with a
+reduced scope: the [M2 report](Documentation/M2-AUDIO-ENGINE.md) lists the audio cases still
+pending.
 
 ## Commands
 
