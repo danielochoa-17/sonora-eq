@@ -2,9 +2,10 @@
 
 Sonora EQ aims to be an open-source, native, system-wide equalizer for macOS.
 
-**M2 is in progress.** A [terminal program](Apps/SonoraCLI/README.md) connects the engine
-to the [bass preset](Presets/bass-boost.json) or another preset file. There is no graphical
-interface yet. The engine still needs supervised audio testing.
+**M2 is complete with a reduced scope.** A [terminal program](Apps/SonoraCLI/README.md)
+connects the engine to the [bass preset](Presets/bass-boost.json) or another preset file.
+There is no graphical interface yet. It has played real audio on one Mac. Calls, sleep and
+other cases are still untested, as the [M2 report](Documentation/M2-AUDIO-ENGINE.md) explains.
 
 ## Vision
 
@@ -13,8 +14,9 @@ interface yet. The engine still needs supervised audio testing.
 3. Send the result to the selected output device.
 4. Offer a polished native macOS interface.
 
-Steps 1 and 3 worked in an experiment on one Mac, with conditions. See the
-[feasibility report](Documentation/M1-AUDIO-ROUTING-FEASIBILITY.md).
+Steps 1 to 3 worked on one Mac, with conditions. See the
+[feasibility report](Documentation/M1-AUDIO-ROUTING-FEASIBILITY.md) and the
+[M2 report](Documentation/M2-AUDIO-ENGINE.md).
 
 ## Technology
 

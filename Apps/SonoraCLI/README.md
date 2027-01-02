@@ -1,7 +1,8 @@
 # Sonora from the terminal
 
-Audio runs require the owner at the Mac. Sonora can mute system sound. The signed bundle,
-permission prompt, playback and recovery still need supervised checks.
+Audio runs require the owner at the Mac. Sonora can mute system sound. Playback, changes of
+output and forced exits passed on one Mac. Calls, sleep and a denied permission are still
+untested. See the [M2 report](../../Documentation/M2-AUDIO-ENGINE.md).
 
 Use macOS with Xcode, Swift 6 and Python 3. The deployment target is macOS 14.2, which
 has not been tested. From the repository root, this prints help without starting audio.

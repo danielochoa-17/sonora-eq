@@ -1,6 +1,69 @@
-# M2: audio engine proofs
+# M2: audio engine
 
 ## Summary
+
+- **The engine and the terminal program worked with real audio on one Mac**, on one pair of
+  AirPods and on the built-in speakers. The cases that ran passed, some of them in part.
+- **M2 closes with a reduced scope.** On 2026-12-31 the owner accepted closing it after the forced
+  exits passed. The remaining cases are listed under [Pending](#pending) and will be repeated or
+  run for the first time with the graphical app.
+- Calls, sleep and a denied permission are **not verified** with the engine. Do not rely on Sonora
+  for daily use yet.
+
+This report has two parts: the final session with the engine, and the earlier
+[routing proofs](#routing-proofs) with the experiment.
+
+## Final session
+
+| Item | Value |
+| --- | --- |
+| Date | 2026-12-31 |
+| Commit | `9d108bb` |
+| Mac and system | Apple M3, macOS 27.2.1 |
+| Outputs | AirPods and built-in speakers, 48 kHz |
+| Other equalizers | eqMac application closed |
+| Signing | Local ad-hoc signature |
+
+"Measured" comes from the program's status lines. "Heard" is what the project owner reported. The
+[plan](plans/2026-12-29-1819-feat-audio-engine-equalizer-plan.md) defines each case.
+
+| Case | Measured | Heard | Result |
+| --- | --- | --- | --- |
+| S1 Bass preset | Highest output 0.71 of 1 on AirPods in the first 15 s. No discontinuities there or on the speakers | More bass on AirPods. The speakers sounded fine | Passed on both. Wired headphones pending |
+| S3 On, off and preset changes | Seven changes applied. No discontinuities | The owner did not think there were clicks or jumps | Passed on AirPods |
+| S4 Strong preset, 12 dB at 60 Hz | Highest output 0.69 of 1. The limiter never acted | Slight distortion reported in the first run. None in a second run made to look for it | Passed on AirPods, see note |
+| S5 Change of output | AirPods to speakers and back. Equalizing again about 2 s after each change, without a restart | No doubled sound | Passed between these two. Unplugging pending |
+| S7 Pause and resume | Sonora released the audio during a pause of about 33 s. Equalizing about 2 s after playback resumed | Music returned at once, with at most a tiny gap | Passed in part, see note |
+| S12 Normal stop | Exit without errors in three runs | Music continued normally | Passed |
+| S12 Forced kill | Process gone 0.18 s after SIGKILL | Music returned by itself | Passed |
+| S12 Closed terminal | Process gone 0.14 s later | Music returned by itself | Passed |
+| S12 Simulated hang | The watchdog ended the process about 11 s after the hang began | Music returned by itself | Passed |
+
+Notes:
+
+- **S4:** the Mac's volume was about half, and the limiter had nothing to do. Its behavior with real
+  audio is untested. An offline run of the callback with the same preset and eight tones, below the
+  limiter's threshold, left a residue 150 dB below the signal.
+- **S7:** the plan asks for a one-minute pause and for a start with nothing playing. The pause was
+  shorter, and every run started with music playing.
+- **S12:** after the hang, how long the Mac was silent was not reported.
+
+### Pending
+
+| Case | Reason |
+| --- | --- |
+| S1 and S5 on wired headphones, and unplugging | No wired headphones at hand |
+| S2 Flat preset compared with Sonora stopped | Deferred. The flat preset played, but was not compared |
+| S6 Rate change | Deferred |
+| S7 Start with nothing playing, and a full minute of pause | Deferred |
+| S8 and S9 Calls and dictation | Deferred |
+| S10 Sleep and wake | Deferred |
+| S11 Permission denied | Deferred. Only the experiment covered it, in P5 |
+| S13 Twenty minutes on AirPods | Deferred. The longest run lasted about two minutes |
+| HDMI, USB, other Bluetooth devices and macOS 14.2 | Not available |
+| Restart of the system audio service | Not tried. Whether Sonora recovers or ends is unknown |
+
+## Routing proofs
 
 These supervised runs asked whether the routing design from
 [M1](M1-AUDIO-ROUTING-FEASIBILITY.md) also works with AirPods, and whether Sonora can avoid
@@ -14,7 +77,7 @@ defines each case.
 - Sleep is **not verified**. The Mac did not fully sleep.
 - The owner accepted [ADR-0002](ADR/ADR-0002-audio-routing.md) on 2026-12-31, with conditions.
 
-## Tested setup
+### Proof setup
 
 | Item | Value |
 | --- | --- |
@@ -25,7 +88,7 @@ defines each case.
 | Other equalizers | eqMac application closed. Its driver was installed |
 | Signing | Local ad-hoc signature |
 
-## Results
+### Proof results
 
 "Measured" comes from the experiment. "Heard" is what the project owner reported.
 
@@ -75,7 +138,7 @@ was paused.
 | Built-in speakers | 33 to 38 ms |
 | Wired headphones | 30 to 35 ms |
 
-## Notes
+### Proof notes
 
 - **P5 status:** `!hog` is `kAudioDevicePermissionsError`. Apple does not document that writing a
   tap description reveals a missing capture permission. It happened in three runs on one Mac, so
@@ -95,11 +158,11 @@ was paused.
 - **P10:** its time starts at the request to mute, and the P4 time starts at the device. They are
   not exactly comparable.
 
-## Not verified
+### Not verified by the proofs
 
 | Case | Reason |
 | --- | --- |
-| Sleep and wake | Another app kept the Mac awake on power. The log shows only "DarkWake" for 19 s, and the run detected no sleep. See the note on stalled callbacks. The final session of M2 (S10) must cover it |
+| Sleep and wake | Another app kept the Mac awake on power. The log shows only "DarkWake" for 19 s, and the run detected no sleep. See the note on stalled callbacks. S10 must cover it and is still pending |
 | P6 in a call, dictating, or with eqMac open | Only one recording app was tried |
 | P7 in a real call | Same reason |
 | P10 forced kill | Not run, because P10 was not faster |

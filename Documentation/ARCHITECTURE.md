@@ -48,10 +48,10 @@ These do not exist yet. Each one is created when its first real code is written.
 
 ## Audio routing
 
-System-wide routing is conditionally validated on one Mac. An experiment captured, muted,
-processed and played system audio without installing a driver. The design is accepted in
+System-wide routing is conditionally validated on one Mac. An experiment and then the engine
+captured, muted, processed and played system audio without installing a driver. The design is accepted in
 [ADR-0002](ADR/ADR-0002-audio-routing.md), and the evidence and its limits are in the
-[feasibility report](M1-AUDIO-ROUTING-FEASIBILITY.md) and the [M2 proofs](M2-AUDIO-ENGINE.md).
+[feasibility report](M1-AUDIO-ROUTING-FEASIBILITY.md) and the [M2 report](M2-AUDIO-ENGINE.md).
 
 Open questions:
 
@@ -68,9 +68,10 @@ Open questions:
 ## Known limitations
 
 - The [terminal launcher](../Apps/SonoraCLI/README.md) builds a locally signed bundle.
-  Only the experiment has run with real taps. The engine and launcher await supervised checks.
+  The engine and launcher ran with real audio on AirPods and built-in speakers only. The
+  [M2 report](M2-AUDIO-ENGINE.md) lists the cases still pending.
 - `PresetManager` converts data only. It does not read or write files.
-- Band and preamp ranges are provisional until the equalizer plays audio. Narrowing them
+- Band and preamp ranges are provisional. Only three presets have played real audio. Narrowing them
   later would reject existing presets and needs a new schema version.
 - `EqualizerBand` allows up to 20 kHz. At low sample rates that can exceed the Nyquist
   limit, which `SonoraDSP` reports when the sample rate is known.
