@@ -7,7 +7,8 @@
 - **M2 closes with a reduced scope.** On 2027-01-01 the owner accepted closing it on condition that
   the forced exits passed, and they did. This also sets aside the condition in
   [ADR-0002](ADR/ADR-0002-audio-routing.md) that sleep and a real call pass first. The remaining
-  cases are listed under [Pending](#pending), to be run once the graphical app exists.
+  cases are listed under [Pending](#pending). The owner asked to run them once the graphical app
+  exists.
 - Calls, sleep and a denied permission are **not verified** with the engine. Do not rely on Sonora
   for daily use yet.
 
@@ -31,7 +32,7 @@ ran the session. "Heard" is what the project owner reported. The
 
 | Case | Measured | Heard | Result |
 | --- | --- | --- | --- |
-| S1 Bass preset | Highest output 0.71 of 1 on AirPods in the first 15 s. No discontinuities there or on the speakers | More bass on AirPods, and no distortion was mentioned with this preset. The speakers sounded fine | Passed on both, see note. Wired headphones pending |
+| S1 Bass preset | Highest output 0.71 of 1 on AirPods in the first 15 s. No discontinuities there or on the speakers | More bass on AirPods, and no distortion was mentioned with this preset. The speakers sounded fine | Passed on speakers, partly verified on AirPods, see note. Wired headphones pending |
 | S3 On, off and preset changes | Seven changes applied. No discontinuities | The owner did not think there were clicks or jumps | Passed on AirPods |
 | S4 Strong preset, 12 dB at 60 Hz | Highest output 0.69 of 1 in the second run. The limiter never acted in either run | The owner reported slight distortion in the first run, heard none in a second run made to look for it, and withdrew the report | Passed in part on AirPods, see note |
 | S5 Change of output | AirPods to speakers and back. Equalizing again about 2 s after each change, without a restart | No doubled sound | Passed between these two. Unplugging pending |
@@ -44,8 +45,8 @@ ran the session. "Heard" is what the project owner reported. The
 Notes:
 
 - **S1:** the owner was not asked about distortion with this preset on AirPods, only on the speakers.
-- **S4:** the plan asks for loud music. The owner was asked to set the volume to about half, so loud
-  listening was not tested. The limiter had nothing to do, and its behavior with real audio is
+- **S4:** the plan asks for loud music. The owner was asked to set the volume to about half, and
+  the real level was not checked, so this does not show how loud music sounds. The limiter had nothing to do, and its behavior with real audio is
   untested.
 - **S7:** the plan asks for a one-minute pause and for a start with nothing playing. The full length
   of the pause was not measured, and no run started with the music stopped.
@@ -59,7 +60,7 @@ Notes:
 | --- | --- |
 | S1 and S5 on wired headphones, and unplugging | No wired headphones at hand |
 | S2 Flat preset compared with Sonora stopped | Deferred. The flat preset played, but was not compared |
-| S4 Strong preset with loud music | The volume was kept at about half |
+| S4 Strong preset with loud music | Half volume was requested, and the real level was not checked |
 | S6 Rate change | Deferred |
 | S7 Start with nothing playing, and a full minute of pause | Deferred |
 | S8 and S9 Calls and dictation | Deferred |
